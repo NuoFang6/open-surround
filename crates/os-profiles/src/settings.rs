@@ -337,8 +337,11 @@ const VERSION: u32 = 1;
 /// loro (per esempio dopo il ripristino della versione precedente da parte di os-update).
 /// `dolby` si scrive solo spenta (dalla 0.3.0), `outputs` solo con dei dispositivi scelti e
 /// `outputs_sync` solo spenta e insieme a `outputs` (dalla 0.4.0).
+///
+/// Dalla 0.4.0 i campi sconosciuti si ignorano (doc 12.18, decisione del 29/11/2026): un file
+/// scritto da una versione successiva resta leggibile, e chi lo riscrive perde solo i campi che
+/// non conosce. Un formato incompatibile cambia `version`, che resta controllata.
 #[derive(Serialize, Deserialize)]
-#[serde(deny_unknown_fields)]
 struct File {
     version: u32,
     active: String,
@@ -397,16 +400,19 @@ mod tests {
         let text = s.to_json();
         assert_eq!(Settings::from_json(&text).unwrap(), s);
         assert!(!Settings::from_json(&text).unwrap().dolby());
-        // Profili mancanti → default; profili ripetuti, campi sconosciuti, versione → errore.
+        // Profili mancanti → default; campi sconosciuti ignorati (dalla 0.4.0); profili
+        // ripetuti, versione, profilo sconosciuto → errore.
         let min = r#"{"version":1,"active":"music","gaming_performance":true,"profiles":["music:warm"]}"#;
         let m = Settings::from_json(min).unwrap();
         assert_eq!(m.active(), Profile::Music { ieq: Ieq::Warm });
         assert_eq!(m.state(Kind::Film), Profile::Film { ieq: Ieq::Off });
         assert!(m.dolby(), "senza il campo l'elaborazione è accesa");
         assert!(!Settings::default().to_json().contains("dolby"), "acceso: file come quelli della 0.2.0");
+        let future = Settings::from_json(r#"{"version":1,"active":"music","gaming_performance":true,"profiles":["music:warm"],"x":{"y":1}}"#).unwrap();
+        assert_eq!(future, m, "un campo di una versione successiva si ignora");
+        assert!(!future.to_json().contains("\"x\""), "e riscrivendo il file si perde");
         for bad in [
             r#"{"version":1,"active":"music","gaming_performance":true,"profiles":["music:warm","music:off"]}"#,
-            r#"{"version":1,"active":"music","gaming_performance":true,"profiles":[],"x":1}"#,
             r#"{"version":2,"active":"music","gaming_performance":true,"profiles":[]}"#,
             r#"{"version":1,"active":"custom4","gaming_performance":true,"profiles":[]}"#,
         ] {

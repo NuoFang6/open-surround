@@ -3,6 +3,31 @@
 All notable changes to open-surround. Versions follow [Semantic Versioning](https://semver.org/);
 before 1.0, a minor version may add features or change behaviour.
 
+## 0.4.0 — 2026-11-29
+
+### Added
+- **Output devices** (the new **Uscita** page of the settings window, at the bottom of the
+  profile list): choose which devices the processed sound plays on. Nothing ticked: PipeWire
+  decides, as before. One device: the sound always goes there. Two or more: it plays on all of
+  them together, with Dolby on each (for example wired headphones and Bluetooth earbuds);
+  open-surround creates the combined output itself and removes it when you go back to one
+  device. **Sincronia**, on by default, delays the faster devices to match the slowest. A
+  device that is off stays ticked and joins again when it comes back. The choice is saved and
+  restored at login. (#17, #18, #19)
+- `os-ctl uscite` (devices, as one JSON line), `os-ctl uscita auto|<device>…`,
+  `os-ctl sincronia on|off`; `os-ctl stato` now reports `uscita=auto|<number of devices>`.
+  (#17, #18)
+
+### Changed
+- The settings file now ignores fields it does not know, so a file written by a later version
+  stays readable. (#20)
+
+### Notes
+- With nothing ticked in **Uscita**, open-surround behaves exactly as 0.3.0, including the
+  output device PipeWire remembers for it.
+- With output devices ticked, the settings file can't be read by 0.3.0 or earlier. If you go
+  back to 0.3.0 by hand, untick them first.
+
 ## 0.3.0 — 2026-11-16
 
 ### Added
