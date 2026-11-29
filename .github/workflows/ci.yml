@@ -2,6 +2,11 @@
 # del pacchetto di release (Debian 13, PipeWire >= 1.2). È il controllo richiesto per unire su
 # main (ruleset "main protetto") e quello che verifica le PR di Dependabot.
 #
+# In più, build e test del workspace su Windows (MSVC, doc 12.18 passo W0): compila il codice che
+# esiste solo lì (os-dap-host, os-verify con il crate `windows`, os-ui senza nodo) e verifica le PR
+# del gruppo `windows` di Dependabot, che su Linux non si compilano. Per ora non è richiesto per
+# unire.
+#
 # Niente segreti e niente DLL di Dolby: i test che ne hanno bisogno (o che leggono le
 # registrazioni private in target/verify) si saltano da soli.
 
@@ -57,3 +62,23 @@ jobs:
 
       - name: Script di shell
         run: bash -n dist/linux/install.sh dist/linux/open-surround dist/linux/package.sh
+
+  windows:
+    name: build e test (Windows x86_64)
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - uses: dtolnay/rust-toolchain@683b588c487a69d01f6c6ddf40f036ff682cc2c8 # master
+        with:
+          toolchain: stable
+
+      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
+
+      - name: Build
+        run: cargo build --workspace --all-targets --locked
+
+      - name: Test
+        run: cargo test --workspace --locked

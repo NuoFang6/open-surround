@@ -21,8 +21,7 @@ updates:
       pipewire:
         patterns: ["pipewire", "pipewire-*", "libspa", "libspa-*"]
       # windows e windows-core devono avere la stessa versione, e si compilano solo su Windows
-      # (os-dap-host, os-verify): la CI su Linux non li verifica, serve una build su Windows
-      # prima del merge.
+      # (os-dap-host, os-verify): li verifica il job Windows della CI (ci.yml).
       windows:
         patterns: ["windows", "windows-*"]
       minori:
