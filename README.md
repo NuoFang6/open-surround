@@ -330,8 +330,8 @@ picked up only if needed.
 
 In progress: choosing in the settings window which output devices open-surround plays on,
 including several at once (for example wired headphones and Bluetooth earbuds), Linux first.
-Done so far: the choice in the settings file and the control commands; the node and the window
-come next.
+Done so far: the choice in the settings file, the control commands, and the node, which plays
+on the chosen devices; the settings window comes next.
 
 ## Security
 
