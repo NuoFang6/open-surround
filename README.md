@@ -330,8 +330,10 @@ picked up only if needed.
 
 In progress: choosing in the settings window which output devices open-surround plays on,
 including several at once (for example wired headphones and Bluetooth earbuds), Linux first.
-Done so far: the choice in the settings file, the control commands, and the node, which plays
-on the chosen devices; the settings window comes next.
+Done so far: the choice in the settings file, the control commands, the node, which plays on
+the chosen devices, and the "Uscita" (output) page of the settings window
+([preview](docs/os-ui-uscita.png)). Still to do: listening tests with real devices and the 0.4.0
+release.
 
 ## Security
 

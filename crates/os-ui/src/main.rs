@@ -14,6 +14,7 @@
 //!   finestra; doc 12.15, "Aggiornamenti").
 //!   Per le prove:
 //!     --select <profilo>  profilo attivo all'avvio (gaming, film, …, custom3), senza salvare
+//!     --page uscita       parte dalla pagina "Uscita" (doc 12.18)
 //!     --snapshot <f.ppm>  salva un'immagine della finestra dopo l'avvio ed esce
 
 mod app;
@@ -47,12 +48,13 @@ struct Args {
     settings: PathBuf,
     socket: PathBuf,
     select: Option<Kind>,
+    page: i32,
     snapshot: Option<PathBuf>,
 }
 
 impl Args {
     fn parse() -> Result<Args> {
-        let mut a = Args { settings: default_path()?, socket: control::default_socket_path()?, select: None, snapshot: None };
+        let mut a = Args { settings: default_path()?, socket: control::default_socket_path()?, select: None, page: 0, snapshot: None };
         let mut it = std::env::args().skip(1);
         while let Some(flag) = it.next() {
             let mut val = || it.next().with_context(|| format!("manca il valore di {flag}"));
@@ -60,6 +62,13 @@ impl Args {
                 "--settings" => a.settings = val()?.into(),
                 "--socket" => a.socket = val()?.into(),
                 "--select" => a.select = Some(val()?.parse()?),
+                "--page" => {
+                    a.page = match val()?.as_str() {
+                        "profili" => 0,
+                        "uscita" => 1,
+                        p => bail!("--page: profili o uscita, non {p}"),
+                    }
+                }
                 "--snapshot" => a.snapshot = Some(val()?.into()),
                 "-h" | "--help" => {
                     let usage: Vec<&str> = include_str!("main.rs").lines().take_while(|l| l.starts_with("//!")).map(|l| l.trim_start_matches("//!")).collect();
@@ -103,8 +112,45 @@ fn refresh(ui: &AppWindow, app: &App, rebuild: bool) {
             _ => ui.set_geq(ModelRc::new(VecModel::from(bands))),
         }
     }
+    refresh_outputs(ui, app, rebuild);
     ui.set_node_ok(app.connected);
     ui.set_error(SharedString::from(app.error.as_str()));
+}
+
+/// La sezione "Uscita". Le caselle si ricreano a ogni azione dell'utente (`rebuild`): una casella
+/// cliccata cambia da sola il proprio stato e smetterebbe di seguire la scelta, per esempio se il
+/// nodo la rifiuta.
+fn refresh_outputs(ui: &AppWindow, app: &App, rebuild: bool) {
+    let saved = app.settings.outputs();
+    let rows: Vec<OutputRow> = view::output_lines(saved, app.listing.as_ref())
+        .into_iter()
+        .map(|l| OutputRow { name: l.name.into(), description: l.description.into(), chosen: l.chosen, note: l.note.into() })
+        .collect();
+    let current = ui.get_outputs();
+    let model = current.as_any().downcast_ref::<VecModel<OutputRow>>().filter(|m| m.row_count() == rows.len());
+    match model {
+        Some(m) if !rebuild => {
+            for (i, r) in rows.into_iter().enumerate() {
+                if m.row_data(i).as_ref() != Some(&r) {
+                    m.set_row_data(i, r);
+                }
+            }
+        }
+        _ => ui.set_outputs(ModelRc::new(VecModel::from(rows))),
+    }
+    ui.set_outputs_sync(saved.sync());
+    ui.set_outputs_combined(saved.devices().len() >= 2);
+    ui.set_outputs_summary(view::outputs_summary(saved).into());
+    let note = if !app.connected {
+        "Il nodo non è in esecuzione: l'elenco dei dispositivi presenti non è disponibile. La scelta si salva e vale al suo avvio."
+    } else if app.outputs_known == Some(false) {
+        "Il nodo in esecuzione non conosce la scelta delle uscite: va aggiornato e riavviato (systemctl --user restart open-surround)."
+    } else if app.outputs_mismatch {
+        "Il nodo usa un'altra uscita, cambiata da fuori della finestra: una modifica qui la sostituisce."
+    } else {
+        ""
+    };
+    ui.set_outputs_note(note.into());
 }
 
 /// La finestra con i callback collegati a `app`: la usano `main` e il test dei clic.
@@ -186,6 +232,29 @@ fn build(app: &Rc<RefCell<App>>) -> Result<AppWindow> {
         f(&|s| s.set_geq(band as usize, value).map(|_| ()), true);
     });
     let f = act.clone();
+    let a = app.clone();
+    ui.on_set_output(move |i, chosen| {
+        // La riga cliccata, come la mostra la finestra adesso.
+        let line = usize::try_from(i).ok().and_then(|i| {
+            let a = a.borrow();
+            view::output_lines(a.settings.outputs(), a.listing.as_ref()).into_iter().nth(i)
+        });
+        if let Some(l) = line {
+            let device = os_profiles::Output::new(l.name, l.description);
+            f(&|s| s.outputs_mut().set_chosen(device.clone(), chosen), false);
+        }
+    });
+    let f = act.clone();
+    ui.on_set_outputs_sync(move |on| {
+        f(
+            &|s| {
+                s.outputs_mut().set_sync(on);
+                Ok(())
+            },
+            false,
+        )
+    });
+    let f = act.clone();
     ui.on_reset(move || {
         f(
             &|s| {
@@ -208,19 +277,10 @@ fn main() -> Result<()> {
     if let Some(k) = args.select {
         settings.select(k);
     }
-    let app = Rc::new(RefCell::new(App {
-        settings,
-        path: args.settings.clone(),
-        socket: args.socket.clone(),
-        sent: None,
-        sent_dolby: None,
-        connected: false,
-        throttle: Throttle::new(GEQ_INTERVAL),
-        flush_pending: false,
-        error,
-    }));
+    let app = Rc::new(RefCell::new(App::new(settings, args.settings.clone(), args.socket.clone(), Throttle::new(GEQ_INTERVAL), error)));
     let status = app.borrow_mut().poll();
     let ui = build(&app)?;
+    ui.set_page(args.page);
     ui.set_node_status(status.into());
     refresh(&ui, &app.borrow(), true);
 
@@ -487,17 +547,7 @@ mod clic {
     fn preset_interruttori_e_slider_seguono_il_profilo() {
         i_slint_backend_testing::init_integration_test_with_mock_time();
         let dir = std::env::temp_dir().join(format!("os-ui-clic-{}", std::process::id()));
-        let app = Rc::new(RefCell::new(App {
-            settings: Settings::default(),
-            path: dir.join("settings.json"),
-            socket: dir.join("nessun-nodo.sock"),
-            sent: None,
-            sent_dolby: None,
-            connected: false,
-            throttle: Throttle::new(GEQ_INTERVAL),
-            flush_pending: false,
-            error: String::new(),
-        }));
+        let app = Rc::new(RefCell::new(App::new(Settings::default(), dir.join("settings.json"), dir.join("nessun-nodo.sock"), Throttle::new(GEQ_INTERVAL), String::new())));
         let ui = build(&app).unwrap();
         ui.show().unwrap(); // sul backend di prova: crea gli elementi di `if` e `for`, nessuna finestra
         let select = |k: Kind| ui.invoke_select(view::kind_index(k));
@@ -558,6 +608,51 @@ mod clic {
 
         // Tutto è finito nel file, che il nodo legge al riavvio.
         assert_eq!(Settings::load(&dir.join("settings.json")).unwrap(), app.borrow().settings);
+        let _ = std::fs::remove_dir_all(&dir);
+
+        uscita_caselle_e_sincronia();
+    }
+
+    /// La sezione "Uscita" (doc 12.18, L3). Chiamata dal test qui sopra: il backend di prova si
+    /// inizializza una volta sola per processo.
+    fn uscita_caselle_e_sincronia() {
+        use os_profiles::outputs::{Choice, Listing, Output};
+        let dir = std::env::temp_dir().join(format!("os-ui-clic-uscita-{}", std::process::id()));
+        let hdmi = Output::new("alsa_output.pci-0000_01_00.1.hdmi-stereo", "Monitor");
+        let spdif = Output::new("alsa_output.pci-0000_00_1f.3.iec958-stereo", "S/PDIF");
+        let app = Rc::new(RefCell::new(App::new(Settings::default(), dir.join("settings.json"), dir.join("nessun-nodo.sock"), Throttle::new(GEQ_INTERVAL), String::new())));
+        // Come se il nodo avesse risposto a `uscite` con due sink presenti.
+        app.borrow_mut().listing = Some(Listing::new(&Choice::default(), &[hdmi.clone(), spdif.clone()]));
+        let ui = build(&app).unwrap();
+        ui.show().unwrap();
+        assert_eq!(ui.get_outputs_summary(), "Automatica");
+        click(&ui, "Uscita: Automatica");
+        assert_eq!(ui.get_page(), 1, "la voce Uscita apre la sua pagina");
+
+        // Una casella: quel dispositivo, salvato; la voce a sinistra lo dice.
+        click(&ui, "Monitor");
+        assert!(checked(&ui, "Monitor") && !checked(&ui, "S/PDIF"));
+        assert!(app.borrow().settings.outputs().is_chosen(&hdmi.name));
+        assert_eq!(ui.get_outputs_summary(), "Monitor");
+        assert!(!ui.get_outputs_combined(), "con un dispositivo la sincronia non vale");
+        // Due caselle: combinata, la sincronia si può spegnere ed è salvata.
+        click(&ui, "S/PDIF");
+        assert!(checked(&ui, "Monitor") && checked(&ui, "S/PDIF"));
+        assert!(ui.get_outputs_combined());
+        assert_eq!(ui.get_outputs_summary(), "2 dispositivi insieme");
+        assert!(checked(&ui, "Sincronia fra i dispositivi"));
+        click(&ui, "Sincronia fra i dispositivi");
+        assert!(!app.borrow().settings.outputs().sync());
+        let saved = Settings::load(&dir.join("settings.json")).unwrap();
+        assert_eq!(saved.outputs().devices().len(), 2);
+        assert!(!saved.outputs().sync());
+        // Tolta una spunta: di nuovo un dispositivo solo, l'altra casella resta com'era.
+        click(&ui, "Monitor");
+        assert!(!checked(&ui, "Monitor") && checked(&ui, "S/PDIF"));
+        assert_eq!(ui.get_outputs_summary(), "S/PDIF");
+        // Un profilo riporta alla sua pagina; la scelta delle uscite non cambia.
+        ui.invoke_select(view::kind_index(Kind::Music));
+        assert_eq!(app.borrow().settings.outputs().devices().len(), 1);
         let _ = std::fs::remove_dir_all(&dir);
     }
 }
