@@ -22,9 +22,9 @@ use serde::{Deserialize, Serialize};
 /// La parola del comando `uscita` che vuol dire "nessuna scelta": decide il sistema.
 pub const AUTO: &str = "auto";
 
-/// Un dispositivo di uscita: il sink di PipeWire, per nome.
+/// Un dispositivo di uscita: il sink di PipeWire, per nome. Nel file delle impostazioni i campi
+/// sconosciuti si ignorano, come nel resto del file (dalla 0.4.0).
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(deny_unknown_fields)]
 pub struct Output {
     /// `node.name` del sink.
     pub name: String,

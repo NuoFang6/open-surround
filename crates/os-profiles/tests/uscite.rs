@@ -100,14 +100,16 @@ fn json_con_scelta() {
     assert_eq!(ok.outputs().devices(), [Output::new(HDMI, "Monitor")]);
     assert!(ok.outputs().sync());
     assert!(!Settings::from_json(&file(r#","outputs":[],"outputs_sync":false"#)).unwrap().outputs().sync());
-    // Rifiutati: nome non valido, dispositivo ripetuto (anche per indirizzo), campi sconosciuti
-    // o mancanti in un'uscita.
+    // Un campo sconosciuto in un'uscita si ignora, come nel resto del file (dalla 0.4.0).
+    let extra = Settings::from_json(&file(&format!(r#","outputs":[{{"name":"{HDMI}","description":"Monitor","extra":1}}]"#))).unwrap();
+    assert_eq!(extra.outputs().devices(), [Output::new(HDMI, "Monitor")]);
+    // Rifiutati: nome non valido, dispositivo ripetuto (anche per indirizzo), campi mancanti in
+    // un'uscita.
     for bad in [
         r#","outputs":[{"name":"a b","description":"x"}]"#.to_string(),
         r#","outputs":[{"name":"auto","description":"x"}]"#.to_string(),
         format!(r#","outputs":[{hdmi},{hdmi}]"#),
         format!(r#","outputs":[{{"name":"{BUDS}","description":"x"}},{{"name":"{BUDS_OTHER_PROFILE}","description":"y"}}]"#),
-        format!(r#","outputs":[{{"name":"{HDMI}","description":"x","extra":1}}]"#),
         format!(r#","outputs":[{{"name":"{HDMI}"}}]"#),
         r#","outputs_sync":"no""#.to_string(),
     ] {

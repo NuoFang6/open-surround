@@ -22,7 +22,8 @@ test, the output matches what Windows produces to within floating-point rounding
 >   also possible.
 > - The settings window and the command-line messages are in Italian for now. The labels map
 >   one to one to Dolby Access (Film = Movie, Musica = Music, Voce = Voice, Personalizzato =
->   Custom, Predefinito = Default, Elaborazione Dolby = Dolby processing).
+>   Custom, Predefinito = Default, Elaborazione Dolby = Dolby processing); Uscita is the output
+>   device page.
 > - This is a personal project, tested on one machine. It works well there, but expect rough
 >   edges.
 
@@ -41,8 +42,11 @@ test, the output matches what Windows produces to within floating-point rounding
   settings; the intelligent equalizer (Detailed, Balanced, Warm, Off); Game's performance mode;
   and, in the custom profiles, the surround virtualizer, the volume leveler and the 10-band
   graphic equalizer.
+- **Your choice of output devices**: by default the processed sound goes where PipeWire sends
+  it. In the window you can pin it to one device, or tick two or more (for example wired
+  headphones and Bluetooth earbuds) to hear it on all of them at once, with Dolby on each.
 - **A background service**: the audio processing runs as a systemd user service, so closing
-  the window keeps the sound, and the last profile is restored at login.
+  the window keeps the sound, and the last profile and output devices are restored at login.
 - **Updates from the window**: when a new release is out, the window offers to install it.
 
 ## How it works
@@ -61,7 +65,8 @@ test, the output matches what Windows produces to within floating-point rounding
   it exactly as Windows' audio engine does. No Wine, no virtual machine.
 - **A PipeWire node** (`os-pipewire`) creates the two virtual outputs, feeds the module the same
   data Windows would (surround channels for games, stereo for applications, the profile
-  settings), and sends the result to your headphones. It follows Windows' behaviour in the
+  settings), and sends the result to your headphones, or to several devices at once through a
+  combined output it creates itself (PipeWire's `combine-stream` module). It follows Windows' behaviour in the
   details too: a fresh module for every listening session, profile changes applied while
   playing, volume applied after the processing.
 - **A settings window** (`os-ui`) turns your choices into the same profile data Dolby Access
@@ -143,7 +148,8 @@ file over that path and run `systemctl --user restart open-surround`.
    a profile.
 
 You don't need to connect anything else: open-surround sends the processed sound on to your
-headphones by itself, and PipeWire picks the device as it does for other virtual outputs.
+headphones by itself, and PipeWire picks the device as it does for other virtual outputs. To
+choose the device yourself, or to use several at once, see **Uscita** below.
 
 **Just trying it out?** Skip step 3 and run `./open-surround` from the package folder. It starts
 the processing and the window together; closing the window stops both. Both ways share the same
@@ -158,6 +164,23 @@ settings file.
   games are folded down to plain stereo (centre, side, rear and height channels at −3 dB on
   their side, LFE dropped). The switch is saved too; your profile settings are kept for when you
   turn it back on.
+- **Uscita**, at the bottom of the profile list, opens the output device page:
+
+  ![The output device page](docs/os-ui-uscita.png)
+
+  - nothing ticked: PipeWire decides where the sound goes, as before;
+  - one device: the sound always goes there;
+  - two or more: the sound plays on all of them together, with Dolby on each. open-surround
+    creates the combined output itself and removes it when you go back to one device;
+  - **Sincronia** (on by default, with two or more devices) delays the faster devices to match
+    the slowest one, so a video stays in sync everywhere; Bluetooth adds 150-250 ms. Turn it
+    off for games on wired headphones;
+  - a device that is off (for example earbuds out of range) stays ticked, shown as *non
+    connesso*, and joins again by itself when it comes back.
+
+  With two devices, the one that is not the clock of the audio graph gets a tiny adaptive
+  resampling, as with any setup that plays on two devices at once; the other gets the exact
+  samples.
 - Games and players with 5.1/7.1 output are moved to the 7.1 output by themselves when your
   default output is one of the two. A stream you sent to a specific device yourself is left
   alone.
@@ -247,9 +270,9 @@ Profiles are written as `gaming|film|music:<off|balanced|warm|detailed>`, `voice
 
 | Program | What it does |
 |---|---|
-| `os-pipewire` | the PipeWire node; `--socket` for the control socket, `--target <node>` for the output device, `--no-route` to turn off automatic routing, `--channels 12` for a 7.1.4 games output |
+| `os-pipewire` | the PipeWire node; `--settings` for the settings file, `--socket` for the control socket, `--target <node>` for the output device when none is chosen, `--no-route` to turn off automatic routing, `--channels 12` for a 7.1.4 games output |
 | `os-ui` | the settings window |
-| `os-ctl` | sends one command to the running node (`stato`, `versione`, `profilo <profile>`, `dolby on\|off`) |
+| `os-ctl` | sends one command to the running node (`stato`, `versione`, `profilo <profile>`, `dolby on\|off`, `uscite`, `uscita auto\|<device>…`, `sincronia on\|off`) |
 | `os-update` | checks for and installs updates |
 | `os-dap-linux` | offline renderer on Linux |
 | `os-dap-host` | the same offline renderer on Windows, with Windows' own loader (used to compare the two) |
@@ -325,15 +348,13 @@ real-audio ones also contain copyrighted material. The scripts expect them in `t
 | 6 | Settings window, service, installer, prebuilt package, updates; Windows build of the window | done |
 
 All planned phases are done. After them: a global on/off switch (Dolby processing off = plain
-stereo), released in v0.3.0. Small open points (equalizer presets in the Voice profile) will be
+stereo), released in v0.3.0, and the choice of output devices, including several at once,
+released in v0.4.0 on Linux. Small open points (equalizer presets in the Voice profile) will be
 picked up only if needed.
 
-In progress: choosing in the settings window which output devices open-surround plays on,
-including several at once (for example wired headphones and Bluetooth earbuds), Linux first.
-Done so far: the choice in the settings file, the control commands, the node, which plays on
-the chosen devices, and the "Uscita" (output) page of the settings window
-([preview](docs/os-ui-uscita.png)). Still to do: listening tests with real devices and the 0.4.0
-release.
+On Windows the output device choice is possible but not built yet: there Dolby Access does the
+processing and Windows has no combined output, so open-surround would have to copy the sound to
+the other devices itself.
 
 ## Security
 
