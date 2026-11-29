@@ -6,9 +6,19 @@
 //! ```text
 //! profilo <cartella|stato> [frame <n>]   →  ok profilo <stato>
 //! dolby <on|off>                         →  ok dolby <on|off>   (interruttore generale, doc 12.16)
+//! uscite                                 →  ok <JSON su una riga>   (dispositivi di uscita, doc 12.18)
+//! uscita auto                            →  ok uscita auto
+//! uscita <node.name> [<node.name> …]     →  ok uscita <node.name> …
+//! sincronia <on|off>                     →  ok sincronia <on|off>
 //! stato                                  →  ok profilo=<stato> dolby=<on|off> modulo=<fermo|in-moto> …
-//!                                           … cambi=<n> versione=<x.y.z> commit=<12 caratteri>
+//!                                           … cambi=<n> uscita=<auto|n> versione=<x.y.z> commit=<12 caratteri>
 //! ```
+//!
+//! Le uscite (dalla 0.4.0, [`crate::outputs`]): `uscita` sceglie dove suona l'uscita del nodo,
+//! `auto` nessun dispositivo (decide il sistema), un nome un dispositivo fisso, due o più nomi un
+//! sink combinato; `sincronia` ritarda i dispositivi più veloci fino al più lento, solo in
+//! combinata. `uscite` risponde con una [`crate::outputs::Listing`]; `uscita=` di `stato` è `auto`
+//! oppure il numero dei dispositivi scelti.
 //!
 //! Gli stessi comandi del FIFO (`--control`), che resta per gli script di verifica.
 
@@ -122,6 +132,21 @@ pub fn parse_on_off(s: &str) -> Result<bool> {
 /// Il comando che rende attivo uno stato del modello.
 pub fn profile_command(profile: &crate::Profile) -> String {
     format!("profilo {profile}")
+}
+
+/// Il comando che chiede i dispositivi di uscita; la risposta si legge con
+/// [`crate::outputs::Listing::parse`].
+pub const OUTPUTS_QUERY: &str = "uscite";
+
+/// Il comando che manda al nodo i dispositivi scelti: `uscita auto` oppure `uscita <nome> …`. La
+/// risposta del nodo ripete il comando.
+pub fn outputs_command(choice: &crate::Choice) -> String {
+    format!("uscita {}", choice.command_args())
+}
+
+/// Il comando della sincronia.
+pub fn sync_command(on: bool) -> String {
+    format!("sincronia {}", on_off(on))
 }
 
 #[cfg(test)]

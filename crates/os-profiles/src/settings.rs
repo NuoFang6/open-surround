@@ -9,7 +9,8 @@
 //! restano quelli verificati.
 //!
 //! Il file delle impostazioni è JSON, con la forma testuale di [`Profile`] per ogni profilo
-//! ([`Settings::load`], [`Settings::save`], [`default_path`]).
+//! ([`Settings::load`], [`Settings::save`], [`default_path`]). Nello stesso file c'è la scelta dei
+//! dispositivi di uscita (doc 12.18, [`Settings::outputs`]).
 
 use std::fmt;
 use std::path::{Path, PathBuf};
@@ -19,6 +20,7 @@ use anyhow::{bail, Context as _, Result};
 use serde::{Deserialize, Serialize};
 
 use crate::model::{Custom, Ieq, Profile, GEQ_RANGE};
+use crate::outputs::{Choice, Output};
 
 /// I sette profili dell'app, nell'ordine in cui li mostra.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
@@ -113,13 +115,15 @@ pub struct Settings {
     performance: bool,
     /// Interruttore generale (doc 12.16): con `false` il nodo non usa il modulo (downmix stereo).
     dolby: bool,
+    /// Dispositivi su cui suona l'uscita del nodo e sincronia (doc 12.18).
+    outputs: Choice,
 }
 
 impl Default for Settings {
     /// Tutti i profili al loro "Predefinito"; attivo Film. Lo stato di una prima installazione
     /// di Dolby Access non è stato catturato: è una scelta, non una misura.
     fn default() -> Self {
-        Settings { active: Kind::Film, profiles: Kind::ALL.map(Kind::factory), performance: true, dolby: true }
+        Settings { active: Kind::Film, profiles: Kind::ALL.map(Kind::factory), performance: true, dolby: true, outputs: Choice::default() }
     }
 }
 
@@ -151,6 +155,17 @@ impl Settings {
     /// riaccensione.
     pub fn set_dolby(&mut self, on: bool) {
         self.dolby = on;
+    }
+
+    /// Dove suona l'uscita del nodo (doc 12.18): di default nessun dispositivo scelto, cioè
+    /// decide il sistema, e sincronia accesa.
+    pub fn outputs(&self) -> &Choice {
+        &self.outputs
+    }
+
+    /// La scelta dei dispositivi da cambiare. Le altre impostazioni non dipendono da lei.
+    pub fn outputs_mut(&mut self) -> &mut Choice {
+        &mut self.outputs
     }
 
     /// Modalità performance di Gaming.
@@ -275,12 +290,18 @@ impl Settings {
     }
 
     pub fn to_json(&self) -> String {
+        let outputs = self.outputs.devices().to_vec();
+        // La sincronia si scrive solo spenta e insieme a dei dispositivi: senza scelta il file
+        // resta quello della 0.3.0 anche dopo aver toccato l'interruttore.
+        let outputs_sync = (!outputs.is_empty() && !self.outputs.sync()).then_some(false);
         let file = File {
             version: VERSION,
             active: self.active.name().into(),
             gaming_performance: self.performance,
             dolby: self.dolby,
             profiles: self.profiles.iter().map(Profile::to_string).collect(),
+            outputs,
+            outputs_sync,
         };
         serde_json::to_string_pretty(&file).unwrap() + "\n"
     }
@@ -290,7 +311,8 @@ impl Settings {
         if file.version != VERSION {
             bail!("versione {} delle impostazioni, attesa {VERSION}", file.version);
         }
-        let mut s = Settings { active: file.active.parse()?, performance: file.gaming_performance, dolby: file.dolby, ..Settings::default() };
+        let outputs = Choice::new(file.outputs, file.outputs_sync.unwrap_or(true)).context("outputs")?;
+        let mut s = Settings { active: file.active.parse()?, performance: file.gaming_performance, dolby: file.dolby, outputs, ..Settings::default() };
         let mut seen = [false; 7];
         for text in &file.profiles {
             let p: Profile = text.parse()?;
@@ -307,9 +329,14 @@ impl Settings {
 const VERSION: u32 = 1;
 
 /// Il file su disco. I profili mancanti prendono il "Predefinito"; senza `dolby` l'elaborazione è
-/// accesa. `dolby` si scrive solo quando è spenta: le versioni fino alla 0.2.0 rifiutano i campi
-/// che non conoscono, e così un file con l'elaborazione accesa resta leggibile anche da loro
-/// (per esempio dopo il ripristino della versione precedente da parte di os-update).
+/// accesa; senza `outputs` nessun dispositivo è scelto (decide il sistema); senza `outputs_sync`
+/// la sincronia è accesa.
+///
+/// I campi nuovi si scrivono solo quando non valgono il default: le versioni fino alla 0.3.0
+/// rifiutano i campi che non conoscono, e così un file che non li usa resta leggibile anche da
+/// loro (per esempio dopo il ripristino della versione precedente da parte di os-update).
+/// `dolby` si scrive solo spenta (dalla 0.3.0), `outputs` solo con dei dispositivi scelti e
+/// `outputs_sync` solo spenta e insieme a `outputs` (dalla 0.4.0).
 #[derive(Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 struct File {
@@ -319,6 +346,10 @@ struct File {
     #[serde(default = "acceso", skip_serializing_if = "is_acceso")]
     dolby: bool,
     profiles: Vec<String>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    outputs: Vec<Output>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    outputs_sync: Option<bool>,
 }
 
 fn acceso() -> bool {
