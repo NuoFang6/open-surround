@@ -328,6 +328,9 @@ All planned phases are done. After them: a global on/off switch (Dolby processin
 stereo), released in v0.3.0. Small open points (equalizer presets in the Voice profile) will be
 picked up only if needed.
 
+Planned next: choosing in the settings window which output devices open-surround plays on,
+including several at once (for example wired headphones and Bluetooth earbuds).
+
 ## Security
 
 Report vulnerabilities privately, not in public issues: see [SECURITY.md](SECURITY.md).
