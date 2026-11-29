@@ -6,6 +6,12 @@
 //!     stato                                profilo attivo, stato del modulo, versione del nodo
 //!     profilo <cartella|stato> [frame <n>]  cambio di profilo a caldo
 //!     dolby <on|off>                       interruttore generale (off: downmix stereo, doc 12.16)
+//!     uscite                               dispositivi di uscita presenti e scelti, JSON su una riga
+//!                                          (doc 12.18)
+//!     uscita auto | uscita <node.name>…    dove suona l'uscita del nodo: auto = decide il sistema,
+//!                                          un dispositivo = fisso, due o più = sink combinato
+//!     sincronia <on|off>                   in combinata ritarda i dispositivi più veloci fino al
+//!                                          più lento
 //!     versione                             versione e commit di os-ctl e, se risponde, del nodo
 //!   --socket   default $XDG_RUNTIME_DIR/open-surround/control.sock
 
@@ -13,7 +19,7 @@ use anyhow::{bail, Result};
 use os_profiles::control::{default_socket_path, field, send, Reply};
 use os_profiles::version;
 
-const USAGE: &str = "uso: os-ctl [--socket <path>] stato | profilo <cartella|stato> [frame <n>] | dolby <on|off> | versione";
+const USAGE: &str = "uso: os-ctl [--socket <path>] stato | profilo <cartella|stato> [frame <n>] | dolby <on|off> | uscite | uscita auto | uscita <node.name>… | sincronia <on|off> | versione";
 
 fn main() -> Result<()> {
     let mut args: Vec<String> = std::env::args().skip(1).collect();

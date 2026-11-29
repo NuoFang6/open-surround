@@ -1,0 +1,15 @@
+{
+  "version": 1,
+  "active": "custom1",
+  "gaming_performance": false,
+  "dolby": false,
+  "profiles": [
+    "gaming:warm",
+    "film:off",
+    "music:balanced",
+    "voice",
+    "custom1:virt=on:leveler=on:geq=160,0,-76,0,0,0,0,0,0,0",
+    "custom2:virt=on:leveler=off:geq=0,0,0,0,0,0,0,0,0,0",
+    "custom3:virt=on:leveler=off:geq=0,0,0,0,0,0,0,0,0,0"
+  ]
+}
