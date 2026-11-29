@@ -4,6 +4,7 @@ members = [
     "crates/os-dap-core",
     "crates/os-dap-host",
     "crates/os-dap-linux",
+    "crates/os-mirror",
     "crates/os-pe-loader",
     "crates/os-pipewire",
     "crates/os-profiles",
@@ -23,4 +24,8 @@ authors = ["Giacomo Micoli"]
 # Smart App Control blocca a volte le build release non firmate appena compilate: gli strumenti
 # di verifica si usano dalla build debug, ottimizzata.
 [profile.dev.package.os-verify]
+opt-level = 3
+
+# Le prove del nucleo della copia simulano minuti di audio ricampionato: ottimizzate anche in debug.
+[profile.dev.package.os-mirror]
 opt-level = 3

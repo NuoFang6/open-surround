@@ -1,0 +1,11 @@
+[package]
+name = "os-mirror"
+description = "Copy of an audio stream between two devices with different clocks: buffer, drift control, resampler, volume compensation"
+edition.workspace = true
+version.workspace = true
+publish.workspace = true
+license.workspace = true
+repository.workspace = true
+authors.workspace = true
+
+[dependencies]
