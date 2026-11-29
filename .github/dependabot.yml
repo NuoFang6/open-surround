@@ -12,6 +12,11 @@ updates:
     open-pull-requests-limit: 5
     commit-message:
       prefix: "deps"
+    # windows-core va sempre alla versione di windows (la macro `implement` vuole il crate
+    # windows_core diretto): si aggiorna a mano nella PR che porta windows alla versione nuova.
+    # Da solo non compila (PR #14: windows-core 0.100 con windows 0.62).
+    ignore:
+      - dependency-name: "windows-core"
     groups:
       # os-ui fissa i-slint-backend-testing alla stessa versione esatta di slint: vanno aggiornati
       # insieme, in un'unica PR.
@@ -21,8 +26,7 @@ updates:
       pipewire:
         patterns: ["pipewire", "pipewire-*", "libspa", "libspa-*"]
       # windows e windows-core devono avere la stessa versione, e si compilano solo su Windows
-      # (os-dap-host, os-verify): la CI su Linux non li verifica, serve una build su Windows
-      # prima del merge.
+      # (os-dap-host, os-verify): li verifica il job Windows della CI (ci.yml).
       windows:
         patterns: ["windows", "windows-*"]
       minori:

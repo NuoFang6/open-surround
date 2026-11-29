@@ -2,6 +2,8 @@
 *.rs text eol=lf
 *.md text eol=lf
 *.toml text eol=lf
+# I file JSON di prova si confrontano byte per byte con quelli scritti dal programma (LF).
+*.json text eol=lf
 *.pl text eol=lf
 *.ps1 text eol=crlf
 *.bin binary
