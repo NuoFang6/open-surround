@@ -12,6 +12,11 @@ updates:
     open-pull-requests-limit: 5
     commit-message:
       prefix: "deps"
+    # windows-core va sempre alla versione di windows (la macro `implement` vuole il crate
+    # windows_core diretto): si aggiorna a mano nella PR che porta windows alla versione nuova.
+    # Da solo non compila (PR #14: windows-core 0.100 con windows 0.62).
+    ignore:
+      - dependency-name: "windows-core"
     groups:
       # os-ui fissa i-slint-backend-testing alla stessa versione esatta di slint: vanno aggiornati
       # insieme, in un'unica PR.
