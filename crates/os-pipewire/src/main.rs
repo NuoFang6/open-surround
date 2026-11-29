@@ -28,7 +28,8 @@
 //!     --gain-db <x>      guadagno dei giochi prima del modulo (default −3, come Windows)
 //!     --volume-db <x>    guadagno fisso dopo il modulo, oltre al volume dei sink (default 0)
 //!     --name <prefisso>  prefisso dei nomi dei nodi (default open-surround)
-//!     --target <nodo>    nodo su cui suonare l'uscita (default: scelta del session manager)
+//!     --target <nodo>    nodo su cui suonare l'uscita in automatica, cioè senza dispositivi
+//!                        scelti (default: scelta del session manager)
 //!     --latency <n>      quantum richiesto al grafo, in frame a 48 kHz (node.latency)
 //!     --control <fifo>   legge comandi dal FIFO (creato se manca), una riga ciascuno:
 //!                        profilo <cartella|stato> [frame <n>]  cambio di profilo a caldo con i
@@ -36,6 +37,14 @@
 //!                        del modulo, come Dolby Access
 //!                        dolby <on|off>                interruttore generale: con off il modulo
 //!                                                      è fermo e l'uscita è il downmix stereo
+//!                        uscita auto | uscita <node.name> [<node.name> …]  dispositivi su cui
+//!                                                      suona l'uscita (doc 12.18): nessuno =
+//!                                                      automatica, uno = quel dispositivo, due o
+//!                                                      più = sink combinato <prefisso>-combinata
+//!                        sincronia <on|off>            in combinata, ritarda i dispositivi più
+//!                                                      veloci fino al più lento (default on)
+//!                        uscite                        dispositivi presenti e scelti (sul socket,
+//!                                                      una riga JSON)
 //!                        stato                         profilo attivo e stato del modulo
 //!     --socket <path>    gli stessi comandi su un socket Unix, con una riga di risposta
 //!                        (`ok …` o `errore …`) per ogni connessione: è il canale
@@ -43,8 +52,8 @@
 //!                        $XDG_RUNTIME_DIR/open-surround/control.sock
 //!     --settings <file>  parte dal profilo attivo del file delle impostazioni
 //!                        dell'interfaccia (al posto di --profile/--capture; se il file manca,
-//!                        i default: film:off), con l'interruttore generale salvato.
-//!                        Di solito ~/.config/open-surround/settings.json
+//!                        i default: film:off), con l'interruttore generale e i dispositivi di
+//!                        uscita salvati. Di solito ~/.config/open-surround/settings.json
 //!     --bypass           parte con l'elaborazione Dolby spenta: downmix stereo dei sink, senza
 //!                        modulo (L = FL + 0,707·(FC + SL + BL + alti sinistri), R simmetrico,
 //!                        LFE escluso); si riaccende con `dolby on`
@@ -53,10 +62,17 @@
 //!                        è la chiusura dell'ultimo flusso collegato ai sink: lì il modulo viene
 //!                        sempre riconfigurato e il flusso successivo riparte da uno stato pulito
 //!     --always-on        uscita non passiva: il dispositivo resta attivo anche senza flussi
+//!     --no-fallback      uscita con node.dont-fallback: se la sua destinazione manca, il session
+//!                        manager non la manda su un altro dispositivo (la toglie). Per le
+//!                        verifiche: l'uscita non finisce mai su un dispositivo vero
 //!     --no-route         niente instradamento automatico. Di default, quando il sink di default
 //!                        è uno dei due del nodo, un flusso che non ha scelto il sink va in quello
 //!                        dei giochi se ha più di 2 canali, in quello delle applicazioni se no
 
+#[cfg_attr(not(all(target_os = "linux", target_arch = "x86_64")), allow(dead_code))]
+mod combine;
+#[cfg(all(target_os = "linux", target_arch = "x86_64"))]
+mod destination;
 #[cfg(all(target_os = "linux", target_arch = "x86_64"))]
 mod node;
 #[cfg(all(target_os = "linux", target_arch = "x86_64"))]
@@ -79,6 +95,10 @@ pub struct Args {
     pub socket: Option<std::path::PathBuf>,
     pub route: bool,
     pub bypass: bool,
+    /// Dispositivi di uscita di partenza (dal file delle impostazioni) e il file.
+    pub outputs: os_profiles::Choice,
+    pub settings: Option<std::path::PathBuf>,
+    pub no_fallback: bool,
 }
 
 fn usage() -> String {
@@ -108,6 +128,9 @@ impl Args {
             socket: None,
             route: true,
             bypass: false,
+            outputs: os_profiles::Choice::default(),
+            settings: None,
+            no_fallback: false,
         };
         let mut settings: Option<std::path::PathBuf> = None;
         let mut it = args.into_iter();
@@ -134,6 +157,7 @@ impl Args {
                 "--socket" => a.socket = Some(val()?.into()),
                 "--settings" => settings = Some(val()?.into()),
                 "--no-route" => a.route = false,
+                "--no-fallback" => a.no_fallback = true,
                 "--bypass" => a.bypass = true,
                 "-h" | "--help" => {
                     eprintln!("{}", usage());
@@ -152,6 +176,8 @@ impl Args {
             eprintln!("impostazioni {}: profilo attivo {active}{}", path.display(), if settings.dolby() { "" } else { ", elaborazione Dolby spenta" });
             a.module.blobs.profile = Some(active.to_string());
             a.bypass |= !settings.dolby();
+            a.outputs = settings.outputs().clone();
+            a.settings = Some(path);
         }
         let b = &a.module.blobs;
         if b.captures.is_empty() && b.profile.is_none() && (b.init.is_none() || b.runtime.is_none()) {

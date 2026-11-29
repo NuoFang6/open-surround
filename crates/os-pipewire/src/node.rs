@@ -679,8 +679,13 @@ pub fn run(args: Args) -> Result<()> {
         // Come le uscite di filter-chain: il collegamento non tiene sveglio il dispositivo.
         out_extra.push(("node.passive", "true"));
     }
-    if let Some(t) = &args.target {
+    // Destinazione di partenza: il dispositivo fisso salvato, oppure --target (doc 12.18).
+    let start_target = crate::combine::start_target(&args.outputs, args.target.as_deref());
+    if let Some(t) = &start_target {
         out_extra.push(("target.object", t.as_str()));
+    }
+    if args.no_fallback {
+        out_extra.push(("node.dont-fallback", "true"));
     }
     let output = make("output", "open-surround uscita binaurale", None, 2, &out_extra)?;
 
@@ -800,9 +805,26 @@ pub fn run(args: Args) -> Result<()> {
         )
     });
 
+    // Dispositivi su cui suona l'uscita (doc 12.18, L2).
+    let (dest, _dest_listener) = crate::destination::Destination::start(
+        &registry,
+        context.as_raw_ptr(),
+        output.as_raw_ptr(),
+        crate::destination::Names {
+            sinks: [format!("{}-{games_name}", args.name), format!("{}-stereo", args.name)],
+            output: format!("{}-output", args.name),
+            combined: format!("{}-combinata", args.name),
+            combined_description: "open-surround uscita combinata".to_string(),
+        },
+        args.outputs.clone(),
+        args.target.clone(),
+        args.settings.clone(),
+        verbose,
+    );
+
     // Comandi di controllo (cambio di profilo a caldo): FIFO per gli script, socket con
     // risposta per l'interfaccia (doc 12.15, L2). Stesso stato per entrambi.
-    let ctl = Rc::new(RefCell::new(Control::new(shared.clone(), &args.module.blobs, args.module.mode)));
+    let ctl = Rc::new(RefCell::new(Control::new(shared.clone(), &args.module.blobs, args.module.mode, dest.clone())));
     let _control = match &args.control {
         Some(path) => {
             let fifo = open_fifo(path)?;
@@ -830,7 +852,9 @@ pub fn run(args: Args) -> Result<()> {
     let out_ptr = output.as_raw_ptr();
     let published = std::cell::Cell::new(usize::MAX);
     let last_cycles = std::cell::Cell::new(0u64);
+    let dest_t = dest.clone();
     let timer = mainloop.loop_().add_timer(move |_| {
+        dest_t.borrow_mut().tick();
         let lat = sh_t.latency.load(Ordering::Relaxed);
         if sh_t.stats.cycles.load(Ordering::Relaxed) > 0 && lat != published.get() {
             published.set(lat);
@@ -891,7 +915,7 @@ pub fn run(args: Args) -> Result<()> {
         args.name,
         args.name,
         args.name,
-        args.target.as_ref().map(|t| format!(" → {t}")).unwrap_or_default()
+        start_target.as_ref().map(|t| format!(" → {t}")).unwrap_or_default()
     );
     mainloop.run();
 
@@ -899,6 +923,8 @@ pub fn run(args: Args) -> Result<()> {
     for s in [&games, &apps, &output] {
         let _ = s.disconnect();
     }
+    // Dopo l'uscita: tolto il sink combinato, WirePlumber non ha niente da spostare.
+    dest.borrow_mut().shutdown();
     drop((listeners, playback_listener));
     if shared.stats.errors.load(Ordering::Relaxed) > 0 {
         bail!("{} cicli con errori di elaborazione", shared.stats.errors.load(Ordering::Relaxed));
@@ -943,8 +969,11 @@ fn open_fifo(path: &Path) -> Result<std::fs::File> {
 ///                                     (per la verifica)
 ///   dolby <on|off>                    interruttore generale (doc 12.16): con off il modulo è
 ///                                     fermato e l'uscita è il downmix stereo dei sink
+///   uscita auto | uscita <node.name> …   dispositivi su cui suona l'uscita (doc 12.18)
+///   sincronia <on|off>                in combinata, ritardo dei dispositivi più veloci
+///   uscite                            dispositivi presenti e scelti, una riga JSON
 ///   stato                             profilo attivo, interruttore, stato del modulo, cambi
-///                                     consegnati, versione e commit del nodo
+///                                     consegnati, uscita, versione e commit del nodo
 /// Sul socket ogni comando ha una riga di risposta, `ok …` oppure `errore …`.
 struct Control {
     shared: Arc<Shared>,
@@ -955,15 +984,16 @@ struct Control {
     current: String,
     /// Cambi accettati (consegnati al modulo o in attesa).
     accepted: u64,
+    dest: Rc<RefCell<crate::destination::Destination>>,
 }
 
 impl Control {
-    fn new(shared: Arc<Shared>, blobs: &BlobSource, mode: Mode) -> Control {
+    fn new(shared: Arc<Shared>, blobs: &BlobSource, mode: Mode, dest: Rc<RefCell<crate::destination::Destination>>) -> Control {
         let current = match &blobs.profile {
             Some(p) => p.clone(),
             None => blobs.captures.iter().map(|c| c.display().to_string()).collect::<Vec<_>>().join(","),
         };
-        Control { shared, blobs: blobs.clone(), mode, pending: String::new(), current, accepted: 0 }
+        Control { shared, blobs: blobs.clone(), mode, pending: String::new(), current, accepted: 0, dest }
     }
 
     fn read(&mut self, f: &mut std::fs::File) {
@@ -990,13 +1020,14 @@ impl Control {
             ["stato"] => {
                 let s = &self.shared.stats;
                 Ok(format!(
-                    "profilo={} dolby={} modulo={} cambi={} consegnati={} fini-sessione={} versione={} commit={}",
+                    "profilo={} dolby={} modulo={} cambi={} consegnati={} fini-sessione={} uscita={} versione={} commit={}",
                     self.current,
                     os_profiles::control::on_off(!self.shared.bypass.load(Ordering::Acquire)),
                     if s.idle.load(Ordering::Relaxed) { "fermo" } else { "in-moto" },
                     self.accepted,
                     s.changes.load(Ordering::Relaxed),
                     self.shared.sessions_ended.load(Ordering::Relaxed),
+                    self.dest.borrow().choice().state_field(),
                     os_profiles::version::VERSION,
                     os_profiles::version::short_commit(),
                 ))
@@ -1024,7 +1055,19 @@ impl Control {
                 eprintln!("elaborazione Dolby {}", if on { "accesa" } else { "spenta: downmix stereo" });
                 Ok(format!("dolby {v}"))
             }
-            _ => bail!("comando sconosciuto (profilo <cartella|stato> [frame <n>], dolby <on|off>, stato)"),
+            [os_profiles::control::OUTPUTS_QUERY] => Ok(self.dest.borrow().listing().to_line()),
+            ["uscita", rest @ ..] => {
+                let names = os_profiles::outputs::parse_command(rest)?;
+                let mut dest = self.dest.borrow_mut();
+                dest.set_devices(&names)?;
+                Ok(format!("uscita {}", dest.choice().command_args()))
+            }
+            ["sincronia", v] => {
+                let on = os_profiles::control::parse_on_off(v).context("uso: sincronia <on|off>")?;
+                self.dest.borrow_mut().set_sync(on)?;
+                Ok(format!("sincronia {v}"))
+            }
+            _ => bail!("comando sconosciuto (profilo <cartella|stato> [frame <n>], dolby <on|off>, uscita auto|<node.name>…, sincronia <on|off>, uscite, stato)"),
         }
     }
 }
