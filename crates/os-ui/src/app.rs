@@ -5,6 +5,7 @@ use std::path::PathBuf;
 use std::time::Instant;
 
 use os_profiles::control::{self, Reply};
+use os_profiles::outputs::{Choice, Listing};
 use os_profiles::settings::Settings;
 use os_profiles::Profile;
 
@@ -24,9 +25,36 @@ pub struct App {
     /// Un invio è già programmato.
     pub flush_pending: bool,
     pub error: String,
+    /// Uscite (doc 12.18): l'ultima risposta del nodo a `uscite` (i dispositivi presenti), e
+    /// l'ultima scelta accettata dal nodo.
+    pub listing: Option<Listing>,
+    pub sent_outputs: Option<Choice>,
+    /// Il nodo conosce i comandi delle uscite (None: non ancora chiesto; un nodo della 0.3.0
+    /// risponde `errore`).
+    pub outputs_known: Option<bool>,
+    /// Il nodo usa un'altra uscita, cambiata da fuori dopo il primo contatto.
+    pub outputs_mismatch: bool,
 }
 
 impl App {
+    pub fn new(settings: Settings, path: PathBuf, socket: PathBuf, throttle: Throttle, error: String) -> App {
+        App {
+            settings,
+            path,
+            socket,
+            sent: None,
+            sent_dolby: None,
+            connected: false,
+            throttle,
+            flush_pending: false,
+            error,
+            listing: None,
+            sent_outputs: None,
+            outputs_known: None,
+            outputs_mismatch: false,
+        }
+    }
+
     /// Salva il file e manda al nodo lo stato attivo, se è cambiato.
     pub fn flush(&mut self) {
         self.error.clear();
@@ -44,6 +72,99 @@ impl App {
         if self.connected && self.sent_dolby != Some(dolby) {
             self.send_dolby(dolby);
         }
+        if self.connected {
+            self.send_outputs();
+        }
+    }
+
+    /// Manda al nodo la parte della scelta delle uscite che è cambiata rispetto all'ultima
+    /// accettata: un comando per cambio. Prima la sincronia, così un sink combinato nuovo nasce
+    /// già con quella giusta. Niente se il nodo non conosce le uscite o non è ancora allineato.
+    pub fn send_outputs(&mut self) {
+        if self.outputs_known != Some(true) {
+            return;
+        }
+        let Some(sent) = self.sent_outputs.clone() else { return };
+        let saved = self.settings.outputs().clone();
+        if sent.sync() != saved.sync() {
+            if !self.command(&control::sync_command(saved.sync())) {
+                return;
+            }
+            if let Some(s) = self.sent_outputs.as_mut() {
+                s.set_sync(saved.sync());
+            }
+        }
+        if !sent.same_devices(&saved) && self.command(&control::outputs_command(&saved)) {
+            if let Some(s) = self.sent_outputs.as_mut() {
+                // Stessi nomi e descrizioni della scelta salvata: validi per costruzione.
+                let _ = s.set_devices(saved.devices().to_vec());
+            }
+        }
+    }
+
+    /// Un comando al nodo: true se accettato. Un rifiuto diventa l'errore da mostrare, un nodo
+    /// non raggiungibile lo stato "non collegato".
+    fn command(&mut self, line: &str) -> bool {
+        match control::send(&self.socket, line) {
+            Ok(Reply::Ok(_)) => true,
+            Ok(Reply::Error(e)) => {
+                self.error = format!("Il nodo ha rifiutato «{line}»: {e}");
+                false
+            }
+            Err(_) => {
+                self.lost();
+                false
+            }
+        }
+    }
+
+    /// Il nodo non risponde più: al prossimo contatto si riallinea tutto.
+    fn lost(&mut self) {
+        self.connected = false;
+        self.sent = None;
+        self.sent_dolby = None;
+        self.sent_outputs = None;
+        self.outputs_known = None;
+        self.listing = None;
+        self.outputs_mismatch = false;
+    }
+
+    /// Chiede al nodo le uscite. Al primo contatto vale la scelta salvata; dopo, un cambio fatto
+    /// da fuori (`os-ctl`) si mostra senza imporre la nostra, come per il profilo.
+    fn poll_outputs(&mut self, first: bool) {
+        if self.outputs_known == Some(false) {
+            return;
+        }
+        match control::send(&self.socket, control::OUTPUTS_QUERY) {
+            Ok(Reply::Ok(text)) => {
+                let Ok(listing) = Listing::parse(&text) else {
+                    self.error = "Risposta del nodo a «uscite» non riconosciuta".to_string();
+                    return;
+                };
+                self.outputs_known = Some(true);
+                let node = listing.choice().ok();
+                self.listing = Some(listing);
+                let Some(node) = node else { return };
+                let saved = self.settings.outputs().clone();
+                let same = node.same_devices(&saved) && node.sync() == saved.sync();
+                if same {
+                    self.sent_outputs = Some(saved);
+                    self.outputs_mismatch = false;
+                } else if first || self.sent_outputs.is_none() {
+                    self.sent_outputs = Some(node);
+                    self.send_outputs();
+                    self.outputs_mismatch = false;
+                } else {
+                    // La sincronia conta solo in combinata.
+                    self.outputs_mismatch = !node.same_devices(&saved) || (saved.devices().len() >= 2 && node.sync() != saved.sync());
+                }
+            }
+            Ok(Reply::Error(_)) => {
+                self.outputs_known = Some(false);
+                self.listing = None;
+            }
+            Err(_) => self.lost(),
+        }
     }
 
     /// Manda al nodo l'interruttore generale.
@@ -51,11 +172,7 @@ impl App {
         match control::send(&self.socket, &control::dolby_command(on)) {
             Ok(Reply::Ok(_)) => self.sent_dolby = Some(on),
             Ok(Reply::Error(e)) => self.error = format!("Il nodo ha rifiutato «{}»: {e}", control::dolby_command(on)),
-            Err(_) => {
-                self.connected = false;
-                self.sent = None;
-                self.sent_dolby = None;
-            }
+            Err(_) => self.lost(),
         }
     }
 
@@ -63,11 +180,7 @@ impl App {
         match control::send(&self.socket, &control::profile_command(&profile)) {
             Ok(Reply::Ok(_)) => self.sent = Some(profile),
             Ok(Reply::Error(e)) => self.error = format!("Il nodo ha rifiutato {profile}: {e}"),
-            Err(_) => {
-                self.connected = false;
-                self.sent = None;
-                self.sent_dolby = None;
-            }
+            Err(_) => self.lost(),
         }
         self.throttle.sent(Instant::now());
     }
@@ -106,12 +219,21 @@ impl App {
                 } else {
                     "in elaborazione"
                 };
+                if self.connected {
+                    self.poll_outputs(first);
+                }
+                if !self.connected {
+                    return format!("Nodo non in esecuzione ({})", self.socket.display());
+                }
                 let mut mismatch = String::new();
                 if !same && !first {
                     mismatch += &format!(" · il nodo usa {node_profile}");
                 }
                 if node_dolby != dolby && !first {
                     mismatch += if node_dolby { " · nel nodo Dolby è acceso" } else { " · nel nodo Dolby è spento" };
+                }
+                if self.outputs_mismatch {
+                    mismatch += " · nel nodo l'uscita è diversa";
                 }
                 format!("Nodo collegato · {modulo}{mismatch}")
             }
@@ -120,8 +242,7 @@ impl App {
                 format!("Il nodo risponde con un errore: {e}")
             }
             Err(_) => {
-                self.connected = false;
-                self.sent = None;
+                self.lost();
                 format!("Nodo non in esecuzione ({})", self.socket.display())
             }
         }
@@ -139,22 +260,39 @@ mod tests {
     use std::time::Duration;
 
     use os_profiles::model::Ieq;
+    use os_profiles::outputs::Output;
     use os_profiles::settings::Kind;
 
-    /// Nodo finto: risponde come os-pipewire (`profilo`, `stato`) e registra i comandi; rifiuta
-    /// gli stati che contengono "custom3".
+    /// Lo stato del nodo finto.
+    struct State {
+        profile: String,
+        /// Comandi ricevuti.
+        cmds: Vec<String>,
+        dolby: bool,
+        /// Uscite: la scelta del nodo e i sink presenti; `outputs` falso = nodo della 0.3.0, che
+        /// non conosce i comandi.
+        choice: Choice,
+        present: Vec<Output>,
+        outputs: bool,
+    }
+
+    /// Nodo finto: risponde come os-pipewire (`profilo`, `dolby`, `stato`, `uscite`, `uscita`,
+    /// `sincronia`) e registra i comandi; rifiuta gli stati che contengono "custom3".
     struct FakeNode {
         socket: PathBuf,
-        /// Profilo, comandi ricevuti, interruttore generale.
-        state: Arc<Mutex<(String, Vec<String>, bool)>>,
+        state: Arc<Mutex<State>>,
     }
 
     impl FakeNode {
         fn start(name: &str, profile: &str) -> FakeNode {
+            Self::with_outputs(name, profile, Vec::new())
+        }
+
+        fn with_outputs(name: &str, profile: &str, present: Vec<Output>) -> FakeNode {
             let socket = std::env::temp_dir().join(format!("os-ui-{name}-{}.sock", std::process::id()));
             let _ = std::fs::remove_file(&socket);
             let listener = UnixListener::bind(&socket).unwrap();
-            let state = Arc::new(Mutex::new((profile.to_string(), Vec::new(), true)));
+            let state = Arc::new(Mutex::new(State { profile: profile.to_string(), cmds: Vec::new(), dolby: true, choice: Choice::default(), present, outputs: true }));
             let st = state.clone();
             std::thread::spawn(move || {
                 for stream in listener.incoming() {
@@ -163,20 +301,35 @@ mod tests {
                     BufReader::new(&s).read_line(&mut line).unwrap();
                     let line = line.trim().to_string();
                     let mut g = st.lock().unwrap();
-                    let reply = match line.split_once(' ') {
-                        Some(("profilo", p)) if p.contains("custom3") => "errore no".to_string(),
-                        Some(("profilo", p)) => {
-                            g.0 = p.to_string();
+                    let words: Vec<&str> = line.split_whitespace().collect();
+                    let reply = match words.as_slice() {
+                        ["profilo", p] if p.contains("custom3") => "errore no".to_string(),
+                        ["profilo", p] => {
+                            g.profile = p.to_string();
                             format!("ok profilo {p}")
                         }
-                        Some(("dolby", v @ ("on" | "off"))) => {
-                            g.2 = v == "on";
+                        ["dolby", v @ ("on" | "off")] => {
+                            g.dolby = *v == "on";
                             format!("ok dolby {v}")
                         }
-                        _ if line == "stato" => format!("ok profilo={} dolby={} modulo=fermo cambi=0", g.0, control::on_off(g.2)),
-                        _ => "errore comando".to_string(),
+                        ["stato"] => format!("ok profilo={} dolby={} modulo=fermo cambi=0 uscita={}", g.profile, control::on_off(g.dolby), g.choice.state_field()),
+                        ["uscite"] if g.outputs => format!("ok {}", Listing::new(&g.choice, &g.present).to_line()),
+                        ["uscita", rest @ ..] if g.outputs => {
+                            let names = os_profiles::outputs::parse_command(rest).unwrap();
+                            let devices = names
+                                .iter()
+                                .map(|n| Output::new(n.as_str(), g.present.iter().find(|p| p.name == *n).map_or(n.as_str(), |p| p.description.as_str())))
+                                .collect();
+                            g.choice.set_devices(devices).unwrap();
+                            format!("ok uscita {}", g.choice.command_args())
+                        }
+                        ["sincronia", v @ ("on" | "off")] if g.outputs => {
+                            g.choice.set_sync(*v == "on");
+                            format!("ok sincronia {v}")
+                        }
+                        _ => "errore comando sconosciuto".to_string(),
                     };
-                    g.1.push(line);
+                    g.cmds.push(line);
                     (&s).write_all(format!("{reply}\n").as_bytes()).unwrap();
                 }
             });
@@ -184,12 +337,22 @@ mod tests {
         }
 
         fn profile(&self) -> String {
-            self.state.lock().unwrap().0.clone()
+            self.state.lock().unwrap().profile.clone()
+        }
+
+        /// Comandi ricevuti che cominciano con una di queste parole.
+        fn commands(&self, words: &[&str]) -> Vec<String> {
+            self.state.lock().unwrap().cmds.iter().filter(|c| words.iter().any(|w| c.split(' ').next() == Some(*w))).cloned().collect()
         }
 
         /// Comandi `profilo` ricevuti.
         fn changes(&self) -> Vec<String> {
-            self.state.lock().unwrap().1.iter().filter(|c| c.starts_with("profilo")).cloned().collect()
+            self.commands(&["profilo"])
+        }
+
+        /// Comandi delle uscite ricevuti (non le domande `uscite`).
+        fn output_changes(&self) -> Vec<String> {
+            self.commands(&["uscita", "sincronia"])
         }
     }
 
@@ -202,17 +365,7 @@ mod tests {
     fn app(name: &str, socket: PathBuf) -> App {
         let path = std::env::temp_dir().join(format!("os-ui-{name}-{}.json", std::process::id()));
         let _ = std::fs::remove_file(&path);
-        App {
-            settings: Settings::default(),
-            path,
-            socket,
-            sent: None,
-            sent_dolby: None,
-            connected: false,
-            throttle: Throttle::new(Duration::from_millis(100)),
-            flush_pending: false,
-            error: String::new(),
-        }
+        App::new(Settings::default(), path, socket, Throttle::new(Duration::from_millis(100)), String::new())
     }
 
     #[test]
@@ -242,7 +395,7 @@ mod tests {
         assert_eq!(node.changes(), ["profilo film:off", "profilo film:warm"]);
         assert_eq!(Settings::load(&a.path).unwrap().active(), Profile::Film { ieq: Ieq::Warm });
         // Cambiato da fuori (os-ctl) dopo il primo contatto: lo si mostra, senza imporre il nostro.
-        node.state.lock().unwrap().0 = "music:warm".into();
+        node.state.lock().unwrap().profile = "music:warm".into();
         let status = a.poll();
         assert!(status.contains("il nodo usa music:warm"), "{status}");
         assert_eq!(node.profile(), "music:warm");
@@ -260,21 +413,107 @@ mod tests {
         // Salvato spento: al primo contatto il nodo (acceso) viene spento.
         a.settings.set_dolby(false);
         assert!(a.poll().contains("Dolby spenta"));
-        assert!(!node.state.lock().unwrap().2);
+        assert!(!node.state.lock().unwrap().dolby);
         assert_eq!(a.sent_dolby, Some(false));
         // Riacceso dalla finestra: un solo comando, salvato nel file.
         a.settings.set_dolby(true);
         a.flush();
         a.flush();
-        assert!(node.state.lock().unwrap().2);
-        let cmds: Vec<String> = node.state.lock().unwrap().1.iter().filter(|c| c.starts_with("dolby")).cloned().collect();
-        assert_eq!(cmds, ["dolby off", "dolby on"]);
+        assert!(node.state.lock().unwrap().dolby);
+        assert_eq!(node.commands(&["dolby"]), ["dolby off", "dolby on"]);
         assert!(Settings::load(&a.path).unwrap().dolby());
         // Spento da fuori (os-ctl): lo si mostra senza imporre il nostro.
-        node.state.lock().unwrap().2 = false;
+        node.state.lock().unwrap().dolby = false;
         let status = a.poll();
         assert!(status.contains("nel nodo Dolby è spento"), "{status}");
-        assert!(!node.state.lock().unwrap().2);
+        assert!(!node.state.lock().unwrap().dolby);
+        std::fs::remove_file(&a.path).unwrap();
+    }
+
+    const HDMI: &str = "alsa_output.pci-0000_01_00.1.hdmi-stereo";
+    const SPDIF: &str = "alsa_output.pci-0000_00_1f.3.iec958-stereo";
+    const BUDS: &str = "bluez_output.AA_BB_CC_DD_EE_FF.1";
+
+    fn present() -> Vec<Output> {
+        vec![Output::new(HDMI, "Monitor"), Output::new(SPDIF, "S/PDIF"), Output::new(BUDS, "Auricolari")]
+    }
+
+    #[test]
+    fn uscite_primo_contatto_e_un_comando_per_cambio() {
+        let node = FakeNode::with_outputs("uscite", "film:off", present());
+        let mut a = app("uscite", node.socket.clone());
+        a.settings.outputs_mut().set_devices(vec![Output::new(HDMI, "Monitor"), Output::new(BUDS, "Auricolari")]).unwrap();
+        a.settings.outputs_mut().set_sync(false);
+        // Primo contatto: il nodo è in automatica, vale la scelta salvata. Prima la sincronia.
+        assert!(a.poll().starts_with("Nodo collegato"));
+        assert_eq!(node.output_changes(), ["sincronia off".to_string(), format!("uscita {HDMI} {BUDS}")]);
+        assert!(node.state.lock().unwrap().choice.same_devices(a.settings.outputs()));
+        // Le righe: i tre sink del nodo, con le spunte salvate.
+        let lines = crate::view::output_lines(a.settings.outputs(), a.listing.as_ref());
+        let show: Vec<(&str, bool)> = lines.iter().map(|l| (l.description.as_str(), l.chosen)).collect();
+        assert_eq!(show, [("Auricolari", true), ("Monitor", true), ("S/PDIF", false)]);
+        // Una spunta in più: un comando; ripetere l'invio non manda niente.
+        a.settings.outputs_mut().set_chosen(Output::new(SPDIF, "S/PDIF"), true).unwrap();
+        a.flush();
+        a.flush();
+        a.poll();
+        assert_eq!(node.output_changes()[2..], [format!("uscita {SPDIF} {HDMI} {BUDS}")]);
+        // La sincronia: un comando.
+        a.settings.outputs_mut().set_sync(true);
+        a.flush();
+        assert_eq!(node.output_changes()[3..], ["sincronia on"]);
+        // Via tutte le spunte: automatica.
+        a.settings.outputs_mut().set_devices(Vec::new()).unwrap();
+        a.flush();
+        assert_eq!(node.output_changes()[4..], ["uscita auto"]);
+        assert!(node.state.lock().unwrap().choice.is_auto());
+        assert!(a.error.is_empty(), "{}", a.error);
+        assert!(Settings::load(&a.path).unwrap().outputs().is_auto());
+        std::fs::remove_file(&a.path).unwrap();
+    }
+
+    #[test]
+    fn uscite_cambiate_da_fuori_e_dispositivo_assente() {
+        let node = FakeNode::with_outputs("uscite-fuori", "film:off", present());
+        let mut a = app("uscite-fuori", node.socket.clone());
+        // Scelti gli auricolari, che poi il nodo non vede più (Bluetooth spento).
+        a.settings.outputs_mut().set_chosen(Output::new(BUDS, "Auricolari"), true).unwrap();
+        a.poll();
+        assert_eq!(node.output_changes(), [format!("uscita {BUDS}")]);
+        node.state.lock().unwrap().present.retain(|p| p.name != BUDS);
+        a.poll();
+        let lines = crate::view::output_lines(a.settings.outputs(), a.listing.as_ref());
+        let buds = lines.iter().find(|l| l.name == BUDS).unwrap();
+        assert!(buds.chosen && buds.note == "non connesso", "{buds:?}");
+        // Cambiata da fuori (os-ctl uscita auto): la si mostra, senza rimandare la nostra.
+        node.state.lock().unwrap().choice.set_devices(Vec::new()).unwrap();
+        let status = a.poll();
+        assert!(status.contains("nel nodo l'uscita è diversa"), "{status}");
+        assert!(a.outputs_mismatch);
+        assert_eq!(node.output_changes().len(), 1, "nessun comando in più");
+        // Una modifica dalla finestra la sostituisce.
+        a.settings.outputs_mut().set_chosen(Output::new(HDMI, "Monitor"), true).unwrap();
+        a.flush();
+        assert_eq!(node.output_changes()[1..], [format!("uscita {HDMI} {BUDS}")]);
+        assert!(!a.poll().contains("diversa"));
+        std::fs::remove_file(&a.path).unwrap();
+    }
+
+    #[test]
+    fn nodo_senza_uscite() {
+        // Un nodo della 0.3.0: niente comandi delle uscite, nessun errore, il resto funziona.
+        let node = FakeNode::start("vecchio", "film:off");
+        node.state.lock().unwrap().outputs = false;
+        let mut a = app("vecchio", node.socket.clone());
+        a.settings.outputs_mut().set_chosen(Output::new(HDMI, "Monitor"), true).unwrap();
+        assert!(a.poll().starts_with("Nodo collegato"));
+        assert_eq!(a.outputs_known, Some(false));
+        a.settings.select(Kind::Music);
+        a.flush();
+        assert!(node.output_changes().is_empty());
+        assert_eq!(node.changes().last().map(String::as_str), Some("profilo music:balanced"));
+        assert!(a.error.is_empty(), "{}", a.error);
+        assert!(Settings::load(&a.path).unwrap().outputs().is_chosen(HDMI), "la scelta si salva comunque");
         std::fs::remove_file(&a.path).unwrap();
     }
 }
