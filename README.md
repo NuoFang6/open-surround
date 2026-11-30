@@ -274,6 +274,7 @@ Profiles are written as `gaming|film|music:<off|balanced|warm|detailed>`, `voice
 | `os-ui` | the settings window |
 | `os-ctl` | sends one command to the running node (`stato`, `versione`, `profilo <profile>`, `dolby on\|off`, `uscite`, `uscita auto\|<device>…`, `sincronia on\|off`) |
 | `os-update` | checks for and installs updates |
+| `os-mirror` | Windows only, experimental: copies the default output device to other devices (`list`, `run`, `measure`); not used by the window yet |
 | `os-dap-linux` | offline renderer on Linux |
 | `os-dap-host` | the same offline renderer on Windows, with Windows' own loader (used to compare the two) |
 | `os-blob` | reads, compares and decodes Dolby Access profile data |
@@ -309,7 +310,7 @@ crates/
 ├─ os-dap-core/    platform-independent core: module setup, buffers, metadata, real-time streaming
 ├─ os-dap-linux/   Linux backend (on the loader) and the offline renderer
 ├─ os-dap-host/    Windows backend (system loader) and the offline renderer
-├─ os-mirror/      copy of a stream between two devices with different clocks (for Windows: drift, resampler)
+├─ os-mirror/      copy of a stream between two devices with different clocks, and the Windows os-mirror tool
 ├─ os-pipewire/    the PipeWire node, plus os-pw-latency (measures latency inside the graph)
 ├─ os-profiles/    profile model → Dolby Access profile data; settings, control socket, os-ctl, os-blob
 ├─ os-ui/          settings window (Slint)

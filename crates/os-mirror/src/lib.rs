@@ -10,7 +10,8 @@
 //! - [`ring`]: la coda fra il thread della cattura e quello della riproduzione;
 //! - [`control`]: la stima della deriva dal riempimento della coda;
 //! - [`resample`]: il ricampionatore con rapporto vicino a 1 che la corregge;
-//! - [`gain`]: la compensazione del volume del principale.
+//! - [`gain`]: la compensazione del volume del principale;
+//! - [`measure`]: il ritardo e il livello della copia, misurati da due registrazioni (W2).
 //!
 //! [`link`] li mette insieme: un [`Sender`] per la cattura e un [`Receiver`] per ogni dispositivo
 //! che riceve la copia. Il `Receiver` dà sempre il numero di frame chiesto: silenzio finché la
@@ -27,6 +28,7 @@
 
 pub mod control;
 pub mod gain;
+pub mod measure;
 pub mod resample;
 pub mod ring;
 
