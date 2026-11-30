@@ -9,6 +9,12 @@
 # Il nodo usa nomi propri (os-verify-*) e suona solo sul null sink os-verify-null: le uscite
 # audio reali e i sink di open-surround in uso non vengono toccati.
 #
+# I casi che falliscono restano in $OUT/falliti/<data-ora>-<caso>/ (registrazione, log, confronto).
+# Le prove vanno fatte con l'audio del desktop a riposo: il 29/11/2026 sera, con pipewire-pulse
+# senza descrittori liberi e il mixer di PulseAudio aperto, tre brani reali su tre sono caduti a
+# un giro e passati identici a quello dopo (doc 12.18, "Brani reali"). Un brano lungo che cade va
+# rifatto prima di cercare un difetto nel nodo.
+#
 # Uso:
 #   docs/reference/verify-pipewire.sh [DLL] [filtro-profilo]
 #     DLL            DolbyAudioProcessing.dll (default ~/.local/share/open-surround/…, dove lo copia install.sh)
@@ -236,7 +242,12 @@ for dir in "$VERIFY"/*/ "$VERIFY"/*/*/; do
         echo "OK    $name ($sink): residuo $worst dB (guadagno $gain, latenza adattatore ${lat:-?} frame)"
         pass=$((pass + 1))
     else
-        echo "FAIL  $name ($sink): residuo ${worst:-?} dB (guadagno ${gain:-?}, errori ${stats:-?}) — vedi $out/"
+        # Una copia del caso fallito, che il giro successivo non sovrascrive: registrazione, log
+        # del nodo e di pw-record, confronto (doc 12.18, "Esito di L2": i brani reali caduti il
+        # 29/11 non si sono potuti analizzare perché sovrascritti).
+        kept="$OUT/falliti/$(date +%Y%m%d-%H%M%S)-${name//\//-}"
+        mkdir -p "$kept" && cp "$out"/* "$kept"/
+        echo "FAIL  $name ($sink): residuo ${worst:-?} dB (guadagno ${gain:-?}, errori ${stats:-?}) — copia in $kept/"
         fail=$((fail + 1))
     fi
 done
