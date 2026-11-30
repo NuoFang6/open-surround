@@ -3369,6 +3369,10 @@ dependencies = [
 [[package]]
 name = "os-mirror"
 version = "0.4.0"
+dependencies = [
+ "anyhow",
+ "windows",
+]
 
 [[package]]
 name = "os-pe-loader"

@@ -1,6 +1,6 @@
 [package]
 name = "os-mirror"
-description = "Copy of an audio stream between two devices with different clocks: buffer, drift control, resampler, volume compensation"
+description = "Copy of an audio stream between two devices with different clocks: buffer, drift control, resampler, volume compensation; on Windows, the WASAPI copy tool"
 edition.workspace = true
 version.workspace = true
 publish.workspace = true
@@ -9,3 +9,24 @@ repository.workspace = true
 authors.workspace = true
 
 [dependencies]
+
+# Lo strato WASAPI e lo strumento os-mirror (doc 12.18, passo W2). Solo `windows`, non
+# `windows-core` (niente macro `implement` qui): così basta tenere allineato quello.
+[target.'cfg(windows)'.dependencies]
+anyhow = "1"
+
+[target.'cfg(windows)'.dependencies.windows]
+version = "0.62"
+features = [
+    "Win32_Foundation",
+    "Win32_Devices_FunctionDiscovery",
+    "Win32_Media_Audio",
+    "Win32_Media_Audio_Endpoints",
+    "Win32_Media_KernelStreaming",
+    "Win32_Media_Multimedia",
+    "Win32_System_Com",
+    "Win32_System_Com_StructuredStorage",
+    "Win32_System_Threading",
+    "Win32_System_Variant",
+    "Win32_UI_Shell_PropertiesSystem",
+]
