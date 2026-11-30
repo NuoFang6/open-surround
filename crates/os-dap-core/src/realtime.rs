@@ -382,7 +382,7 @@ impl<B: Backend> Streamer<B> {
                 self.block_start += block as u64;
                 let cap = self.ring.len() / OUT_CHANNELS;
                 let mut tail = (self.head + self.queued) % cap;
-                for frame in out.chunks_exact(OUT_CHANNELS) {
+                for frame in out.as_chunks::<OUT_CHANNELS>().0 {
                     self.ring[tail * OUT_CHANNELS..(tail + 1) * OUT_CHANNELS].copy_from_slice(frame);
                     tail = (tail + 1) % cap;
                 }
@@ -570,7 +570,7 @@ mod tests {
                     active[b] = true;
                 }
             }
-            out.extend(e.process(&active).unwrap().chunks_exact(2).map(|f| [f[0] * volume, f[1] * volume]));
+            out.extend(e.process(&active).unwrap().as_chunks::<2>().0.iter().map(|f| [f[0] * volume, f[1] * volume]));
         }
         out
     }

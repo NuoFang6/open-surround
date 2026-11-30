@@ -149,6 +149,9 @@ pub const KEY_D5E60007: PropKey = PropKey { fmtid: OTHER_FMTIDS[1], pid: 2 };
 pub const KEY_DAFM_PROFILE: PropKey = PropKey { fmtid: OTHER_FMTIDS[0], pid: 1 };
 
 /// Un valore decodificato, qualunque sia la chiave.
+// Le varianti hanno dimensioni molto diverse, ma un `Decoded` vive poco (lettura e confronto dei
+// blob, mai nel tempo reale): niente Box.
+#[allow(clippy::large_enum_variant)]
 #[derive(Clone, Debug, PartialEq)]
 pub enum Decoded {
     Init(DapVrInit),

@@ -57,7 +57,7 @@ pub mod bed {
 
 /// Controlla che `block_frames` sia accettato dal modulo: multiplo di 256 in [256, 2048].
 pub fn check_block_frames(block_frames: usize) -> Result<()> {
-    if !(256..=2048).contains(&block_frames) || block_frames % 256 != 0 {
+    if !(256..=2048).contains(&block_frames) || !block_frames.is_multiple_of(256) {
         bail!("block_frames deve essere un multiplo di 256 in [256, 2048]");
     }
     Ok(())

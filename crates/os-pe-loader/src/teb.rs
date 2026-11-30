@@ -356,7 +356,7 @@ mod tests {
         super::install();
         assert!(super::is_installed());
         // In un thread nuovo non c'è nulla finché non si installa.
-        let installed = std::thread::spawn(|| super::is_installed()).join().unwrap();
+        let installed = std::thread::spawn(super::is_installed).join().unwrap();
         assert!(!installed);
     }
 }

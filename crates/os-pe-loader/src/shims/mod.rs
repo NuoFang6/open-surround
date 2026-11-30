@@ -287,24 +287,6 @@ fn resolve_any(name: &str) -> Option<usize> {
     })
 }
 
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn each_thunk_carries_its_own_index() {
-        unsafe extern "win64" fn echo(index: usize) -> usize {
-            index
-        }
-        let a = make_thunk(7, echo as usize);
-        let b = make_thunk(11, echo as usize);
-        let call = |t: usize| unsafe { std::mem::transmute::<usize, unsafe extern "win64" fn() -> usize>(t)() };
-        assert_eq!(call(a), 7);
-        assert_eq!(call(b), 11);
-        assert_eq!(call(a), 7, "il secondo trampolino non sovrascrive il primo");
-    }
-}
-
 // ---- TLS / FLS del sistema (TlsAlloc e compagni) ----
 
 static FLS_CALLBACKS: std::sync::LazyLock<std::sync::Mutex<Vec<Option<usize>>>> =
@@ -315,10 +297,7 @@ pub fn fls_callback(idx: u32) -> Option<usize> {
 }
 
 pub(crate) unsafe extern "win64" fn tls_alloc() -> u32 {
-    match crate::teb::sys_tls_alloc() {
-        Some(i) => i,
-        None => 0xFFFF_FFFF,
-    }
+    crate::teb::sys_tls_alloc().unwrap_or(0xFFFF_FFFF)
 }
 
 pub(crate) unsafe extern "win64" fn tls_free(idx: u32) -> i32 {
@@ -364,4 +343,22 @@ pub(crate) unsafe extern "win64" fn fls_get_value(idx: u32) -> *mut std::ffi::c_
 pub(crate) unsafe extern "win64" fn fls_set_value(idx: u32, value: *mut std::ffi::c_void) -> i32 {
     crate::teb::fls_set(idx, if value.is_null() { None } else { Some(value as usize) });
     1
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn each_thunk_carries_its_own_index() {
+        unsafe extern "win64" fn echo(index: usize) -> usize {
+            index
+        }
+        let a = make_thunk(7, echo as usize);
+        let b = make_thunk(11, echo as usize);
+        let call = |t: usize| unsafe { std::mem::transmute::<usize, unsafe extern "win64" fn() -> usize>(t)() };
+        assert_eq!(call(a), 7);
+        assert_eq!(call(b), 11);
+        assert_eq!(call(a), 7, "il secondo trampolino non sovrascrive il primo");
+    }
 }
