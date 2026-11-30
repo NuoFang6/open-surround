@@ -10,9 +10,12 @@ authors.workspace = true
 
 [dependencies]
 os-dap-core = { path = "../os-dap-core" }
+anyhow = "1"
+
+# Il backend e il programma esistono solo su Linux x86-64 (lib.rs, main.rs).
+[target.'cfg(all(target_os = "linux", target_arch = "x86_64"))'.dependencies]
 os-profiles = { path = "../os-profiles" }
 os-pe-loader = { path = "../os-pe-loader" }
-anyhow = "1"
 
 [dev-dependencies]
 hound = "3.5"

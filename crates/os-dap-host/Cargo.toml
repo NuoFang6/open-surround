@@ -8,12 +8,11 @@ license.workspace = true
 repository.workspace = true
 authors.workspace = true
 
-[dependencies]
+# Fuori da Windows il programma stampa solo che funziona lì: le dipendenze servono solo su Windows.
+[target.'cfg(windows)'.dependencies]
+anyhow = "1"
 os-dap-core = { path = "../os-dap-core" }
 os-profiles = { path = "../os-profiles" }
-anyhow = "1"
-
-[target.'cfg(windows)'.dependencies]
 hound = "3.5"
 windows-core = "0.62"
 

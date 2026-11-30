@@ -110,10 +110,8 @@ unsafe fn srw_ptr(l: *mut c_void) -> *mut AtomicU64 {
 
 pub(crate) unsafe extern "win64" fn acquire_srw_exclusive(l: *mut c_void) {
     let a = unsafe { srw_ptr(l) };
-    if unsafe { (*a).load(Ordering::Relaxed) } == 0 {
-        if unsafe { (*a).compare_exchange_weak(0, EXCL, Ordering::Acquire, Ordering::Relaxed) }.is_ok() {
-            return;
-        }
+    if unsafe { (*a).load(Ordering::Relaxed) } == 0 && unsafe { (*a).compare_exchange_weak(0, EXCL, Ordering::Acquire, Ordering::Relaxed) }.is_ok() {
+        return;
     }
     unsafe { park_on(l as usize, || (*a).load(Ordering::Acquire) == 0) };
     loop {

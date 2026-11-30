@@ -358,7 +358,7 @@ mod tests {
         let mut result: *mut c_void = std::ptr::null_mut();
         unsafe {
             assert_eq!(rtwq_create_async_result(std::ptr::null_mut(), std::ptr::null_mut(), std::ptr::null_mut(), &mut result), S_OK);
-            let mut p: *mut c_void = 1 as *mut c_void;
+            let mut p: *mut c_void = std::ptr::dangling_mut::<c_void>();
             assert_eq!(ar_get_state(result, &mut p), E_POINTER);
             assert!(p.is_null());
             assert_eq!(ar_get_object(result, &mut p), E_POINTER);

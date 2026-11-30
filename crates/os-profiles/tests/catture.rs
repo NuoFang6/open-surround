@@ -13,7 +13,7 @@ fn root() -> PathBuf {
 #[test]
 fn catture_del_repository() {
     let dir = root().join("docs/reference/captures");
-    let r = check_tree(&[dir.clone()]).unwrap();
+    let r = check_tree(std::slice::from_ref(&dir)).unwrap();
     assert!(r.failures.is_empty(), "{:#?}", r.failures);
     // Catture complete di W1 (fase 5): 8 endpoint con tutti e sei i valori ciascuna.
     let w1 = std::fs::read_dir(&dir)

@@ -69,7 +69,7 @@ unsafe fn inner_realloc(p: *mut u8, new_size: usize, zero_tail: bool) -> *mut u8
 pub const HEAP_ZERO_MEMORY: u32 = 0x8;
 
 pub(crate) unsafe extern "win64" fn get_process_heap() -> *mut std::ffi::c_void {
-    1usize as *mut std::ffi::c_void
+    std::ptr::dangling_mut::<std::ffi::c_void>()
 }
 
 pub(crate) unsafe extern "win64" fn heap_alloc(_heap: *mut std::ffi::c_void, flags: u32, size: usize) -> *mut std::ffi::c_void {

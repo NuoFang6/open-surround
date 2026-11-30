@@ -8,9 +8,7 @@ license.workspace = true
 repository.workspace = true
 authors.workspace = true
 
-[dependencies]
-anyhow = "1"
-
-# Il crate è vuoto fuori da Linux x86-64 (lib.rs): libc serve solo lì.
+# Il crate è vuoto fuori da Linux x86-64 (lib.rs): le dipendenze servono solo lì.
 [target.'cfg(all(target_os = "linux", target_arch = "x86_64"))'.dependencies]
+anyhow = "1"
 libc = "0.2"

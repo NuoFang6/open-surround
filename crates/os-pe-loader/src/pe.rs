@@ -370,11 +370,11 @@ pub fn find_resource(data: &[u8], res_file_off: usize, type_id: u32, name_id: u3
     fn entries(data: &[u8], dir: usize) -> Vec<(u32, u32)> {
         let n = |off: usize| u16::from_le_bytes([data.get(off).copied().unwrap_or(0), data.get(off + 1).copied().unwrap_or(0)]) as usize;
         (0..n(dir + 12) + n(dir + 14))
-            .filter_map(|i| {
+            .map(|i| {
                 let at = |o: usize| data.get(o).copied().unwrap_or(0);
                 let id = u32::from_le_bytes([at(dir + 16 + 8 * i), at(dir + 16 + 8 * i + 1), at(dir + 16 + 8 * i + 2), at(dir + 16 + 8 * i + 3)]);
                 let off = u32::from_le_bytes([at(dir + 16 + 8 * i + 4), at(dir + 16 + 8 * i + 5), at(dir + 16 + 8 * i + 6), at(dir + 16 + 8 * i + 7)]);
-                Some((id, off))
+                (id, off)
             })
             .collect()
     }
