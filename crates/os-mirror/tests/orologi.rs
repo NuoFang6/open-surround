@@ -43,6 +43,11 @@ struct Sim {
     tone: f64,
     /// Da quale secondo registrare l'uscita (canale 0).
     record_from: Option<f64>,
+    /// Spostamento degli istanti dei pacchetti di cattura dall.'istante vero, in secondi (la
+    /// loopback di Windows li dà circa 20 ms dopo l.'arrivo).
+    stamp_offset: f64,
+    /// Passare a `push` anche l.'istante di arrivo del pacchetto.
+    arrival: bool,
 }
 
 struct Run {
@@ -60,7 +65,7 @@ struct Run {
 
 impl Sim {
     fn new(capture_ppm: f64, render_ppm: f64) -> Sim {
-        Sim { channels: 1, capture_ppm, render_ppm, capture_period: 480, render_period: 144, jitter: 0.001, seconds: 600.0, event: None, tone: 1000.0, record_from: None }
+        Sim { channels: 1, capture_ppm, render_ppm, capture_period: 480, render_period: 144, jitter: 0.001, seconds: 600.0, event: None, tone: 1000.0, record_from: None, stamp_offset: 0.0, arrival: true }
     }
 
     fn run(&self, settle: f64) -> Run {
@@ -106,13 +111,15 @@ impl Sim {
                         event_done = true;
                         let mut extra = vec![0f32; (seconds * RATE as f64) as usize * self.channels];
                         gen(&mut extra, &mut sample, self.channels);
-                        tx.push(&extra, f64::NAN);
+                        tx.push(&extra, f64::NAN, f64::NAN);
                     }
                     _ => {}
                 }
                 if deliver {
-                    // L'istante del dispositivo in cui è stato catturato l'ultimo frame.
-                    tx.push(&cap_buf, (kc + 1) as f64 * pc as f64 / fc);
+                    // L'istante del dispositivo in cui è stato catturato l'ultimo frame (con lo
+                    // spostamento, se c'è) e quello in cui il pacchetto arriva al thread.
+                    let arrived = if self.arrival { t_c } else { f64::NAN };
+                    tx.push(&cap_buf, (kc + 1) as f64 * pc as f64 / fc + self.stamp_offset, arrived);
                 }
                 kc += 1;
                 t_c = (kc + 1) as f64 * pc as f64 / fc + jit(&mut rng, pc as f64 / fc);
@@ -184,6 +191,36 @@ fn periodi_diversi_e_irregolari() {
         assert!(drift_error(&r).abs() < 3.0, "periodi {pc}/{pr}: rapporto medio {:+.3} ppm dal vero", drift_error(&r));
         assert!(r.fill_range.0 > target - 48.0 && r.fill_range.1 < target + 48.0, "periodi {pc}/{pr}: riempimento fra {:.0} e {:.0}", r.fill_range.0, r.fill_range.1);
     }
+}
+
+/// Il caso trovato sulla macchina Windows in W2 (doc 12.18, "Causa degli episodi della stima
+/// della deriva"): periodi uguali di 10 ms, due treni di eventi che scorrono di 23 ppm l'uno
+/// sull'altro, istanti della loopback spostati di +19,6 ms rispetto all'arrivo dei pacchetti.
+/// Senza l'istante di arrivo la stima dagli istanti resta sempre sotto la coda e non serve: ogni
+/// volta che i due treni si incrociano (ogni ~435 s) il riempimento ondeggia di qualche ms. Con
+/// l'arrivo lo spostamento si toglie e il riempimento resta fermo.
+#[test]
+fn istanti_della_loopback_spostati() {
+    let target = Config::new(1, RATE, 480, 480).target_frames as f64;
+    let mut sim = Sim::new(23.0, 0.0);
+    sim.capture_period = 480;
+    sim.render_period = 480;
+    sim.jitter = 0.002;
+    sim.seconds = 1000.0;
+    sim.tone = 0.0;
+    sim.stamp_offset = 0.0196;
+    let mut ranges = Vec::new();
+    for arrival in [false, true] {
+        sim.arrival = arrival;
+        let r = sim.run(120.0);
+        let range = (r.fill_range.0 - target, r.fill_range.1 - target);
+        eprintln!("istanti spostati, arrivo {arrival}: riempimento medio fra {:+.0} e {:+.0} frame dal voluto, buchi {} scarti {} dopo l'avvio {:?}, rapporto medio {:+.3} ppm dal vero", range.0, range.1, r.stats.underruns, r.stats.skips, after_settle(&r), drift_error(&r));
+        assert_eq!(after_settle(&r), (0, 0), "arrivo {arrival}");
+        ranges.push(range);
+    }
+    let (without, with) = (ranges[0], ranges[1]);
+    assert!(with.0 > -48.0 && with.1 < 48.0, "con l'arrivo il riempimento resta entro 1 ms: {with:?}");
+    assert!(without.1 - without.0 > 2.0 * (with.1 - with.0), "senza l'arrivo ondeggia di più (è il difetto visto in W2): {without:?} contro {with:?}");
 }
 
 #[test]

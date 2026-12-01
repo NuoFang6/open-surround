@@ -24,7 +24,9 @@
 //! pacchetto e `pull` l'istante del dispositivo che riproduce, sullo stesso orologio monotono (su
 //! Windows il QPC: la posizione dei pacchetti di `IAudioCaptureClient::GetBuffer` e
 //! `IAudioClock::GetPosition`). Il riempimento si stima allora come se la cattura arrivasse un
-//! frame alla volta. Con `f64::NAN` si usa solo quello che c'è in coda.
+//! frame alla volta. Con `f64::NAN` si usa solo quello che c'è in coda. Gli istanti della
+//! loopback sono spostati rispetto all'arrivo dei pacchetti: `push` riceve anche l'arrivo e
+//! toglie lo spostamento (W2).
 
 pub mod control;
 pub mod gain;
@@ -101,6 +103,11 @@ pub struct Stats {
     pub waiting: bool,
 }
 
+/// Risalita dello spostamento stimato fra gli istanti dei pacchetti e il loro arrivo, in secondi
+/// al secondo: lo lascia seguire uno spostamento che cresce, mentre fra un pacchetto e l'altro
+/// (pochi ms) resta praticamente fermo sul minimo.
+const OFFSET_LEAK: f64 = 1e-4;
+
 /// Il lato della cattura.
 pub struct Sender {
     producer: Producer,
@@ -110,19 +117,45 @@ pub struct Sender {
     /// Istante in cui il conteggio dei frame scritti sarebbe stato zero, al ritmo nominale:
     /// riassume in un solo valore atomico quanti frame c'erano e quando (vedi `Receiver::fill`).
     origin: Arc<AtomicU64>,
+    /// Spostamento fra l'istante dichiarato dei pacchetti e il loro arrivo (vedi `push`), con
+    /// l'istante dell'ultimo aggiornamento.
+    offset: Option<(f64, f64)>,
 }
 
 impl Sender {
     /// Accoda i frame catturati (interleaved); quelli che non ci stanno si perdono.
-    /// `end_time`: l'istante in cui è stato catturato l'ultimo frame, in secondi, sullo stesso
-    /// orologio di [`Receiver::pull`]; `f64::NAN` se non c'è.
-    pub fn push(&mut self, data: &[f32], end_time: f64) {
+    /// `end_time`: l'istante dell'ultimo frame secondo il dispositivo, in secondi, sullo stesso
+    /// orologio di [`Receiver::pull`]; `f64::NAN` se non c'è. `arrived`: l'istante in cui il
+    /// pacchetto è arrivato qui (`f64::NAN` se non c'è).
+    ///
+    /// Su Windows l'istante della loopback è spostato di circa 20 ms dopo l'arrivo del pacchetto
+    /// (doc 12.18, "Causa degli episodi della stima della deriva"): preso così, il riempimento
+    /// stimato dagli istanti sarebbe sempre sotto quello in coda e non servirebbe. Con `arrived`
+    /// lo spostamento si stima come il minimo di `arrived − end_time` (l'arrivo è in ritardo,
+    /// mai in anticipo, sull'istante in cui il pacchetto è disponibile) e si toglie: restano la
+    /// regolarità degli istanti del dispositivo e la scala dell'arrivo.
+    pub fn push(&mut self, data: &[f32], end_time: f64, arrived: f64) {
         let frames = data.len() / self.producer.channels();
         let written = self.producer.push(data);
         self.dropped += (frames - written) as u64;
         self.written += written as u64;
-        let origin = end_time - self.written as f64 / self.rate;
+        let end = self.calibrate(end_time, arrived);
+        let origin = end - self.written as f64 / self.rate;
         self.origin.store(origin.to_bits(), Ordering::Release);
+    }
+
+    /// L'istante del pacchetto riportato sulla scala dell'arrivo.
+    fn calibrate(&mut self, end_time: f64, arrived: f64) -> f64 {
+        if !end_time.is_finite() || !arrived.is_finite() {
+            return end_time;
+        }
+        let lag = arrived - end_time;
+        let offset = match self.offset {
+            Some((offset, at)) => (offset + OFFSET_LEAK * (arrived - at).max(0.0)).min(lag),
+            None => lag,
+        };
+        self.offset = Some((offset, arrived));
+        end_time + offset
     }
 
     /// Frame catturati persi perché la coda era piena.
@@ -144,6 +177,18 @@ pub struct Receiver {
     volume: VolumeHandle,
     waiting: bool,
     stats: Stats,
+    detail: FillDetail,
+}
+
+/// Le parti dell'ultima stima del riempimento, in frame (per la diagnosi, `os-mirror --trace`).
+#[derive(Clone, Copy, Debug, Default, PartialEq)]
+pub struct FillDetail {
+    /// In coda e nel ricampionatore.
+    pub queued: f64,
+    /// Dagli istanti, prima del limite (NAN senza istanti).
+    pub estimate: f64,
+    /// Quella usata: la stima limitata fra `queued` e `queued` più due periodi di cattura.
+    pub fill: f64,
 }
 
 /// Una copia: il lato della cattura, quello della riproduzione e il volume del principale.
@@ -162,23 +207,30 @@ pub fn link(cfg: Config) -> (Sender, Receiver, VolumeHandle) {
         consumer,
         waiting: true,
         stats: Stats { ratio: 1.0, waiting: true, ..Stats::default() },
+        detail: FillDetail::default(),
         cfg,
     };
-    (Sender { producer, rate: cfg_rate, written: 0, dropped: 0, origin }, receiver, volume)
+    (Sender { producer, rate: cfg_rate, written: 0, dropped: 0, origin, offset: None }, receiver, volume)
 }
 
 impl Receiver {
     /// Il riempimento in frame: quello che c'è in coda e nel ricampionatore, più i frame che la
     /// cattura ha già preso e non sono ancora arrivati (al più due periodi: quelli dopo l'ultimo
     /// pacchetto e un pacchetto in ritardo), stimati dagli istanti.
-    fn fill(&self, now: f64) -> f64 {
+    fn fill(&self, now: f64) -> FillDetail {
         let queued = self.consumer.available() as f64 + self.resampler.buffered();
         let origin = f64::from_bits(self.origin.load(Ordering::Acquire));
         if !now.is_finite() || !origin.is_finite() {
-            return queued;
+            return FillDetail { queued, estimate: f64::NAN, fill: queued };
         }
         let estimate = (now - origin) * self.cfg.rate as f64 - self.taken as f64 + self.resampler.buffered();
-        estimate.clamp(queued, queued + 2.0 * self.cfg.capture_period_frames as f64)
+        let fill = estimate.clamp(queued, queued + 2.0 * self.cfg.capture_period_frames as f64);
+        FillDetail { queued, estimate, fill }
+    }
+
+    /// Le parti dell'ultima stima del riempimento.
+    pub fn fill_detail(&self) -> FillDetail {
+        self.detail
     }
 
     /// Riempie `out` (interleaved, `channels` canali) con la copia: il numero di frame chiesto dal
@@ -188,7 +240,8 @@ impl Receiver {
     pub fn pull(&mut self, out: &mut [f32], now: f64) {
         let ch = self.cfg.channels;
         let frames = out.len() / ch;
-        let mut fill = self.fill(now);
+        self.detail = self.fill(now);
+        let mut fill = self.detail.fill;
         if self.waiting {
             if fill < self.cfg.target_frames as f64 {
                 out.fill(0.0);
