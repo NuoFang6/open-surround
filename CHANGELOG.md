@@ -16,6 +16,11 @@ before 1.0, a minor version may add features or change behaviour.
   tens of milliseconds late and includes system sounds; keep spatial audio off on the devices
   that receive it.
 - `os-mirror` (Windows): `--trace` writes per-packet CSV files for diagnosis.
+- **Prebuilt package for Windows**: `open-surround-<version>-windows-x86_64.zip`, attached to
+  each release next to the Linux package, with the settings window, `os-mirror-serve` and
+  `os-mirror`. No DLL needed: on Windows the Dolby processing stays in Dolby Access.
+  `dist/windows/package.ps1` builds it locally. The window no longer opens a console window in
+  release builds.
 
 ### Fixed
 - `os-mirror` (Windows): the drift estimate now uses the arrival time of the loopback packets,

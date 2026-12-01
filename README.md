@@ -359,7 +359,10 @@ On Windows, where Dolby Access does the processing and Windows has no combined o
 **Uscita** page copies the processed sound from the default output device to the ticked
 devices (experimental, not released yet). The default device always plays; the copies arrive a
 few tens of milliseconds later and include system sounds; keep spatial audio off on the devices
-that receive a copy.
+that receive a copy. From the next release, a prebuilt zip for Windows
+(`open-surround-<version>-windows-x86_64.zip`, no DLL needed) is attached next to the Linux
+package; `LEGGIMI.txt` inside explains how to use it. `dist/windows/package.ps1` builds the same
+zip locally.
 
 ## Security
 
