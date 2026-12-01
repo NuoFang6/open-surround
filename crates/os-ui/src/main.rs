@@ -18,6 +18,8 @@
 //!     --snapshot <f.ppm>  salva un'immagine della finestra dopo l'avvio ed esce
 
 mod app;
+#[cfg(windows)]
+mod copies;
 #[cfg(target_os = "linux")]
 mod update;
 mod view;
@@ -113,6 +115,7 @@ fn refresh(ui: &AppWindow, app: &App, rebuild: bool) {
         }
     }
     refresh_outputs(ui, app, rebuild);
+    #[cfg(not(windows))]
     ui.set_node_ok(app.connected);
     ui.set_error(SharedString::from(app.error.as_str()));
 }
@@ -120,9 +123,17 @@ fn refresh(ui: &AppWindow, app: &App, rebuild: bool) {
 /// La sezione "Uscita". Le caselle si ricreano a ogni azione dell'utente (`rebuild`): una casella
 /// cliccata cambia da sola il proprio stato e smetterebbe di seguire la scelta, per esempio se il
 /// nodo la rifiuta.
+/// Le righe della sezione "Uscita": su Linux i dispositivi del nodo, su Windows le copie (W3).
+fn output_lines(app: &App) -> Vec<view::OutputLine> {
+    #[cfg(windows)]
+    return view::copy_lines(app.settings.outputs(), &app.copies.present, app.copies.main_id.as_deref(), app.copies.fresh_status());
+    #[cfg(not(windows))]
+    view::output_lines(app.settings.outputs(), app.listing.as_ref())
+}
+
 fn refresh_outputs(ui: &AppWindow, app: &App, rebuild: bool) {
     let saved = app.settings.outputs();
-    let rows: Vec<OutputRow> = view::output_lines(saved, app.listing.as_ref())
+    let rows: Vec<OutputRow> = output_lines(app)
         .into_iter()
         .map(|l| OutputRow { name: l.name.into(), description: l.description.into(), chosen: l.chosen, note: l.note.into() })
         .collect();
@@ -140,8 +151,30 @@ fn refresh_outputs(ui: &AppWindow, app: &App, rebuild: bool) {
     }
     ui.set_outputs_sync(saved.sync());
     ui.set_outputs_combined(saved.devices().len() >= 2);
-    ui.set_outputs_summary(view::outputs_summary(saved).into());
-    let note = if !app.connected {
+    #[cfg(windows)]
+    {
+        // Su Windows: copie del principale, niente sincronia, stato del processo di fondo in
+        // fondo alla finestra al posto di quello del nodo.
+        ui.set_outputs_copies(true);
+        ui.set_outputs_summary(view::copies_summary(saved).into());
+        let main = app.copies.main_name().map_or("nessuna uscita predefinita".to_string(), |n| n.to_string());
+        ui.set_outputs_main(format!("Principale: {main}").into());
+        let (ok, text) = view::copies_status(saved, app.copies.status.as_ref(), os_mirror::status::now_unix(), &app.copies.problem);
+        ui.set_node_ok(ok);
+        ui.set_node_status(text.into());
+        ui.set_outputs_note("".into());
+    }
+    #[cfg(not(windows))]
+    {
+        ui.set_outputs_summary(view::outputs_summary(saved).into());
+        ui.set_outputs_note(linux_outputs_note(app).into());
+    }
+}
+
+/// La nota della sezione "Uscita" su Linux, sul nodo.
+#[cfg(not(windows))]
+fn linux_outputs_note(app: &App) -> &'static str {
+    if !app.connected {
         "Il nodo non è in esecuzione: l'elenco dei dispositivi presenti non è disponibile. La scelta si salva e vale al suo avvio."
     } else if app.outputs_known == Some(false) {
         "Il nodo in esecuzione non conosce la scelta delle uscite: va aggiornato e riavviato (systemctl --user restart open-surround)."
@@ -149,8 +182,7 @@ fn refresh_outputs(ui: &AppWindow, app: &App, rebuild: bool) {
         "Il nodo usa un'altra uscita, cambiata da fuori della finestra: una modifica qui la sostituisce."
     } else {
         ""
-    };
-    ui.set_outputs_note(note.into());
+    }
 }
 
 /// La finestra con i callback collegati a `app`: la usano `main` e il test dei clic.
@@ -235,10 +267,7 @@ fn build(app: &Rc<RefCell<App>>) -> Result<AppWindow> {
     let a = app.clone();
     ui.on_set_output(move |i, chosen| {
         // La riga cliccata, come la mostra la finestra adesso.
-        let line = usize::try_from(i).ok().and_then(|i| {
-            let a = a.borrow();
-            view::output_lines(a.settings.outputs(), a.listing.as_ref()).into_iter().nth(i)
-        });
+        let line = usize::try_from(i).ok().and_then(|i| output_lines(&a.borrow()).into_iter().nth(i));
         if let Some(l) = line {
             let device = os_profiles::Output::new(l.name, l.description);
             f(&|s| s.outputs_mut().set_chosen(device.clone(), chosen), false);
@@ -279,6 +308,16 @@ fn main() -> Result<()> {
     }
     let app = Rc::new(RefCell::new(App::new(settings, args.settings.clone(), args.socket.clone(), Throttle::new(GEQ_INTERVAL), error)));
     let status = app.borrow_mut().poll();
+    // Su Windows: con delle copie scelte il processo di fondo deve girare (per esempio dopo un
+    // riavvio con l'avvio all'accesso tolto a mano).
+    #[cfg(windows)]
+    {
+        let mut a = app.borrow_mut();
+        let outputs = a.settings.outputs().clone();
+        if !outputs.devices().is_empty() {
+            a.copies.apply(&outputs);
+        }
+    }
     let ui = build(&app)?;
     ui.set_page(args.page);
     ui.set_node_status(status.into());
@@ -610,11 +649,53 @@ mod clic {
         assert_eq!(Settings::load(&dir.join("settings.json")).unwrap(), app.borrow().settings);
         let _ = std::fs::remove_dir_all(&dir);
 
+        #[cfg(not(windows))]
         uscita_caselle_e_sincronia();
+        #[cfg(windows)]
+        uscita_copie_su_windows();
+    }
+
+    /// La sezione "Uscita" su Windows (doc 12.18, W3): le spunte scelgono le copie, il principale
+    /// non è fra le righe, niente sincronia. Dispositivi finti al posto di quelli di WASAPI.
+    #[cfg(windows)]
+    fn uscita_copie_su_windows() {
+        use os_mirror::plan::Device;
+        let dir = std::env::temp_dir().join(format!("os-ui-clic-copie-{}", std::process::id()));
+        let app = Rc::new(RefCell::new(App::new(Settings::default(), dir.join("settings.json"), dir.join("nessun-nodo.sock"), Throttle::new(GEQ_INTERVAL), String::new())));
+        {
+            let mut a = app.borrow_mut();
+            a.copies.present = vec![Device::new("{0.0.0.00000000}.{a}", "Cuffie"), Device::new("{0.0.0.00000000}.{b}", "Uscita ottica"), Device::new("{0.0.0.00000000}.{c}", "Monitor 2")];
+            a.copies.main_id = Some("{0.0.0.00000000}.{a}".into());
+            a.copies.status = None;
+        }
+        let ui = build(&app).unwrap();
+        ui.show().unwrap();
+        assert!(ui.get_outputs_copies());
+        assert_eq!(ui.get_outputs_main(), "Principale: Cuffie");
+        assert_eq!(ui.get_outputs_summary(), "Solo il principale");
+        click(&ui, "Uscita: Solo il principale");
+        assert_eq!(ui.get_page(), 1);
+        assert_eq!(ElementHandle::find_by_accessible_label(&ui, "Cuffie").count(), 0, "il principale non si spunta");
+        assert_eq!(ElementHandle::find_by_accessible_label(&ui, "Sincronia fra i dispositivi").count(), 0, "niente sincronia su Windows");
+        click(&ui, "Uscita ottica");
+        assert!(checked(&ui, "Uscita ottica") && !checked(&ui, "Monitor 2"));
+        assert_eq!(ui.get_outputs_summary(), "+ Uscita ottica");
+        let saved = Settings::load(&dir.join("settings.json")).unwrap();
+        assert_eq!(saved.outputs().devices()[0].name, "{0.0.0.00000000}.{b}");
+        // Il processo di fondo non c'è accanto all'eseguibile delle prove: la riga in fondo lo dice.
+        assert!(!ui.get_node_ok());
+        click(&ui, "Monitor 2");
+        assert_eq!(ui.get_outputs_summary(), "+ 2 dispositivi");
+        click(&ui, "Uscita ottica");
+        click(&ui, "Monitor 2");
+        assert_eq!(ui.get_outputs_summary(), "Solo il principale");
+        assert!(ui.get_node_ok(), "senza copie va tutto bene");
+        let _ = std::fs::remove_dir_all(&dir);
     }
 
     /// La sezione "Uscita" (doc 12.18, L3). Chiamata dal test qui sopra: il backend di prova si
     /// inizializza una volta sola per processo.
+    #[cfg(not(windows))]
     fn uscita_caselle_e_sincronia() {
         use os_profiles::outputs::{Choice, Listing, Output};
         let dir = std::env::temp_dir().join(format!("os-ui-clic-uscita-{}", std::process::id()));

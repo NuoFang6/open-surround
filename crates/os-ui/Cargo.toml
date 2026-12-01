@@ -10,6 +10,10 @@ authors.workspace = true
 
 [dependencies]
 os-profiles = { path = "../os-profiles" }
+# Copie su più dispositivi (doc 12.18, W3): su Windows lo strato WASAPI e l'avvio del processo
+# di fondo; ovunque il piano e il file di stato, per la logica della pagina "Uscita" (provata
+# anche su Linux).
+os-mirror = { path = "../os-mirror" }
 anyhow = "1"
 # Niente backend Qt (servirebbe Qt6 installato): winit con FemtoVG, e il renderer software
 # come ripiego.

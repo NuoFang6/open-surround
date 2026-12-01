@@ -28,11 +28,19 @@
 //! loopback sono spostati rispetto all'arrivo dei pacchetti: `push` riceve anche l'arrivo e
 //! toglie lo spostamento (W2).
 
+#[cfg(windows)]
+pub mod autostart;
 pub mod control;
 pub mod gain;
 pub mod measure;
+pub mod plan;
 pub mod resample;
 pub mod ring;
+pub mod status;
+#[cfg(windows)]
+pub mod session;
+#[cfg(windows)]
+pub mod wasapi;
 
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::Arc;

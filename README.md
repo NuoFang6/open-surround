@@ -247,9 +247,9 @@ again after a `git pull` to update (without an argument it keeps the installed D
 machine it was built on, while the published packages are built on Debian 13.
 
 The workspace also builds on Windows (`cargo build --workspace`, MSVC). There it gives the
-settings window, which reads and writes `%APPDATA%\open-surround\settings.json`, the offline
-renderer `os-dap-host` and the reference tools. The PipeWire node and the installer are
-Linux-only.
+settings window, which reads and writes `%APPDATA%\open-surround\settings.json`, the copy of the
+sound to other devices (`os-mirror-serve`, see below), the offline renderer `os-dap-host` and the
+reference tools. The PipeWire node and the installer are Linux-only.
 
 ### Command-line tools
 
@@ -274,7 +274,8 @@ Profiles are written as `gaming|film|music:<off|balanced|warm|detailed>`, `voice
 | `os-ui` | the settings window |
 | `os-ctl` | sends one command to the running node (`stato`, `versione`, `profilo <profile>`, `dolby on\|off`, `uscite`, `uscita auto\|<device>…`, `sincronia on\|off`) |
 | `os-update` | checks for and installs updates |
-| `os-mirror` | Windows only, experimental: copies the default output device to other devices (`list`, `run`, `measure`); not used by the window yet |
+| `os-mirror-serve` | Windows only, experimental: the background process behind the **Uscita** page on Windows. It copies the default output device (where Dolby Access does the processing) to the ticked devices, follows device and default changes, and reconnects a device that comes back. The window starts it and registers it to start at login while at least one device is ticked; with none ticked it exits and the login entry is removed |
+| `os-mirror` | Windows only: the same copy from the command line, for tests (`list`, `run`, `measure`, `--trace`) |
 | `os-dap-linux` | offline renderer on Linux |
 | `os-dap-host` | the same offline renderer on Windows, with Windows' own loader (used to compare the two) |
 | `os-blob` | reads, compares and decodes Dolby Access profile data |
@@ -310,7 +311,7 @@ crates/
 ├─ os-dap-core/    platform-independent core: module setup, buffers, metadata, real-time streaming
 ├─ os-dap-linux/   Linux backend (on the loader) and the offline renderer
 ├─ os-dap-host/    Windows backend (system loader) and the offline renderer
-├─ os-mirror/      copy of a stream between two devices with different clocks, and the Windows os-mirror tool
+├─ os-mirror/      copy of a stream between two devices with different clocks; on Windows os-mirror and os-mirror-serve
 ├─ os-pipewire/    the PipeWire node, plus os-pw-latency (measures latency inside the graph)
 ├─ os-profiles/    profile model → Dolby Access profile data; settings, control socket, os-ctl, os-blob
 ├─ os-ui/          settings window (Slint)
@@ -354,9 +355,11 @@ stereo), released in v0.3.0, and the choice of output devices, including several
 released in v0.4.0 on Linux. Small open points (equalizer presets in the Voice profile) will be
 picked up only if needed.
 
-On Windows the output device choice is possible but not built yet: there Dolby Access does the
-processing and Windows has no combined output, so open-surround would have to copy the sound to
-the other devices itself.
+On Windows, where Dolby Access does the processing and Windows has no combined output, the
+**Uscita** page copies the processed sound from the default output device to the ticked
+devices (experimental, not released yet). The default device always plays; the copies arrive a
+few tens of milliseconds later and include system sounds; keep spatial audio off on the devices
+that receive a copy.
 
 ## Security
 

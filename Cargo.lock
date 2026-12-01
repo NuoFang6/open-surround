@@ -3424,6 +3424,9 @@ name = "os-mirror"
 version = "0.4.0"
 dependencies = [
  "anyhow",
+ "os-profiles",
+ "serde",
+ "serde_json",
  "windows",
 ]
 
@@ -3463,6 +3466,7 @@ version = "0.4.0"
 dependencies = [
  "anyhow",
  "i-slint-backend-testing",
+ "os-mirror",
  "os-profiles",
  "os-update",
  "rfd",

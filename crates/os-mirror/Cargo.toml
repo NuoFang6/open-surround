@@ -9,11 +9,16 @@ repository.workspace = true
 authors.workspace = true
 
 [dependencies]
+# Piano delle copie e file di stato del processo di fondo (doc 12.18, W3).
+anyhow = "1"
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
 
 # Lo strato WASAPI e lo strumento os-mirror (doc 12.18, passo W2). Solo `windows`, non
 # `windows-core` (niente macro `implement` qui): così basta tenere allineato quello.
 [target.'cfg(windows)'.dependencies]
-anyhow = "1"
+# Il file delle impostazioni, letto da os-mirror-serve (W3).
+os-profiles = { path = "../os-profiles" }
 
 [target.'cfg(windows)'.dependencies.windows]
 version = "0.62"
@@ -28,6 +33,7 @@ features = [
     "Win32_System_Com",
     "Win32_System_Com_StructuredStorage",
     "Win32_System_Performance",
+    "Win32_System_Registry",
     "Win32_System_Threading",
     "Win32_System_Variant",
     "Win32_UI_Shell_PropertiesSystem",
