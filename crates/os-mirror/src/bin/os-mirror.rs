@@ -14,6 +14,8 @@
 //!     --seconds <n>         durata (default: fino a Invio)
 //!     --no-compensate       la copia segue il volume del principale
 //!     --margin-ms <n>       riempimento della coda oltre i due periodi (default 10)
+//!     --trace <prefisso>    scrive <prefisso>-cattura.csv e <prefisso>-copia<n>.csv: un pacchetto
+//!                           o un periodo per riga, con gli istanti e le parti del riempimento
 //!   <dispositivo>: le prime cifre dell'identificativo, come le mostra `list`, o una parte del
 //!   nome. `run` stampa ogni secondo, per ogni copia, riempimento, deriva stimata, buchi, scarti,
 //!   frame persi e guadagno. `measure` fa come `run` con una copia sola e in più registra in
@@ -50,7 +52,34 @@ mod win {
     use windows::Win32::Media::Multimedia::{KSDATAFORMAT_SUBTYPE_IEEE_FLOAT, WAVE_FORMAT_IEEE_FLOAT};
     use windows::Win32::System::Com::StructuredStorage::PropVariantToStringAlloc;
     use windows::Win32::System::Com::{CoCreateInstance, CoInitializeEx, CoTaskMemFree, CLSCTX_ALL, COINIT_MULTITHREADED, STGM_READ};
+    use windows::Win32::System::Performance::{QueryPerformanceCounter, QueryPerformanceFrequency};
     use windows::Win32::System::Threading::{CreateEventW, GetCurrentThread, SetThreadPriority, WaitForSingleObject, THREAD_PRIORITY_TIME_CRITICAL};
+
+    /// L'istante attuale sull'orologio QPC, in secondi (lo stesso degli istanti di WASAPI).
+    fn qpc_now() -> f64 {
+        let (mut c, mut f) = (0i64, 0i64);
+        unsafe {
+            let _ = QueryPerformanceCounter(&mut c);
+            let _ = QueryPerformanceFrequency(&mut f);
+        }
+        c as f64 / f as f64
+    }
+
+    /// Un file di traccia (`--trace`): righe CSV, scritte con un buffer.
+    type Trace = Option<std::io::BufWriter<std::fs::File>>;
+
+    fn trace_file(prefix: &Option<String>, name: &str, header: &str) -> Result<Trace> {
+        use std::io::Write;
+        match prefix {
+            None => Ok(None),
+            Some(p) => {
+                let path = format!("{p}-{name}.csv");
+                let mut w = std::io::BufWriter::new(std::fs::File::create(&path).with_context(|| format!("traccia {path}"))?);
+                writeln!(w, "{header}")?;
+                Ok(Some(w))
+            }
+        }
+    }
 
     /// Inizio e durata della registrazione di `measure`, in secondi dall'avvio.
     const MEASURE_FROM: f64 = 10.0;
@@ -187,7 +216,8 @@ mod win {
 
     /// Cattura in loopback di `id` finché `stop`: ogni pacchetto va a `on_packet` con l'istante
     /// del suo primo frame (QPC, secondi) e quello in cui è stato catturato l'ultimo.
-    fn loopback(id: &str, format: &Format, stop: &AtomicBool, mut on_packet: impl FnMut(&[f32], f64, f64, &IMMDevice)) -> Result<()> {
+    fn loopback(id: &str, format: &Format, stop: &AtomicBool, mut trace: Trace, mut on_packet: impl FnMut(&[f32], f64, f64, &IMMDevice)) -> Result<()> {
+        use std::io::Write;
         unsafe {
             CoInitializeEx(None, COINIT_MULTITHREADED).ok()?;
             realtime_thread();
@@ -212,6 +242,9 @@ mod win {
                     };
                     let t0 = if flags & AUDCLNT_BUFFERFLAGS_TIMESTAMP_ERROR.0 as u32 != 0 { f64::NAN } else { qpc as f64 * 1e-7 };
                     let end = t0 + frames as f64 / format.rate as f64;
+                    if let Some(w) = &mut trace {
+                        let _ = writeln!(w, "{:.7},{:.7},{frames},{devpos},{flags}", qpc_now(), qpc as f64 * 1e-7);
+                    }
                     on_packet(slice, t0, end, &dev);
                     capture.ReleaseBuffer(frames)?;
                 }
@@ -222,7 +255,8 @@ mod win {
     }
 
     /// Riproduce la copia su `id` finché `stop`, nel formato del principale (Windows converte).
-    fn render(id: &str, format: &Format, mut rx: Receiver, stop: &AtomicBool, stats: &Mutex<Stats>) -> Result<()> {
+    fn render(id: &str, format: &Format, mut rx: Receiver, stop: &AtomicBool, stats: &Mutex<Stats>, mut trace: Trace) -> Result<()> {
+        use std::io::Write;
         unsafe {
             CoInitializeEx(None, COINIT_MULTITHREADED).ok()?;
             realtime_thread();
@@ -242,7 +276,8 @@ mod win {
                     if WaitForSingleObject(event, 200) != WAIT_OBJECT_0 {
                         continue;
                     }
-                    let frames = size - client.GetCurrentPadding()?;
+                    let padding = client.GetCurrentPadding()?;
+                    let frames = size - padding;
                     if frames == 0 {
                         continue;
                     }
@@ -251,6 +286,19 @@ mod win {
                     let buf = out.GetBuffer(frames)?;
                     let slice = std::slice::from_raw_parts_mut(buf as *mut f32, frames as usize * ch);
                     rx.pull(slice, now);
+                    if let Some(w) = &mut trace {
+                        let (d, s) = (rx.fill_detail(), rx.stats());
+                        let _ = writeln!(
+                            w,
+                            "{:.7},{now:.7},{pos},{padding},{frames},{:.2},{:.2},{:.2},{:.8},{}",
+                            qpc_now(),
+                            d.queued,
+                            d.estimate,
+                            d.fill,
+                            s.ratio,
+                            s.underruns
+                        );
+                    }
                     out.ReleaseBuffer(frames, 0)?;
                     if let Ok(mut s) = stats.try_lock() {
                         *s = rx.stats().clone();
@@ -271,6 +319,7 @@ mod win {
         seconds: Option<f64>,
         compensate: bool,
         margin_ms: f64,
+        trace: Option<String>,
     }
 
     fn usage() -> String {
@@ -280,7 +329,7 @@ mod win {
     fn parse() -> Result<Args> {
         let mut it = std::env::args().skip(1);
         let command = it.next().ok_or_else(|| anyhow!("{}", usage()))?;
-        let mut a = Args { command, from: None, to: Vec::new(), seconds: None, compensate: true, margin_ms: 10.0 };
+        let mut a = Args { command, from: None, to: Vec::new(), seconds: None, compensate: true, margin_ms: 10.0, trace: None };
         while let Some(flag) = it.next() {
             let mut val = || it.next().with_context(|| format!("manca il valore di {flag}"));
             match flag.as_str() {
@@ -289,6 +338,7 @@ mod win {
                 "--seconds" => a.seconds = Some(val()?.parse()?),
                 "--no-compensate" => a.compensate = false,
                 "--margin-ms" => a.margin_ms = val()?.parse()?,
+                "--trace" => a.trace = Some(val()?),
                 "-h" | "--help" => {
                     eprintln!("{}", usage());
                     std::process::exit(0);
@@ -370,20 +420,23 @@ mod win {
             volumes.push(vol.clone());
             let stats = Arc::new(Mutex::new(Stats::default()));
             shown.push((t.name.clone(), stats.clone(), vol));
+            let trace = trace_file(&args.trace, &format!("copia{}", shown.len()), "qpc_ora,qpc_posizione,posizione,padding,frame,in_coda,stima,riempimento,rapporto,buchi")?;
             let (id, format, stop) = (t.id.clone(), format.clone(), stop.clone());
-            threads.push(std::thread::spawn(move || render(&id, &format, rx, &stop, &stats).map_err(|e| anyhow!("riproduzione su {id}: {e:#}"))));
+            threads.push(std::thread::spawn(move || render(&id, &format, rx, &stop, &stats, trace).map_err(|e| anyhow!("riproduzione su {id}: {e:#}"))));
         }
         let dropped: Arc<Vec<AtomicU64>> = Arc::new(senders.iter().map(|_| AtomicU64::new(0)).collect());
         let started = Instant::now();
         let main_rec = Arc::new(Mutex::new(Recording::default()));
         {
+            let trace = trace_file(&args.trace, "cattura", "qpc_poll,qpc_pacchetto,frame,posizione,flag")?;
             let (id, format, stop, dropped, rec) = (main_ep.id.clone(), format.clone(), stop.clone(), dropped.clone(), main_rec.clone());
             threads.push(std::thread::spawn(move || {
                 let mut volume_at = Instant::now() - Duration::from_secs(1);
                 let mut volume: Option<IAudioEndpointVolume> = None;
-                loopback(&id, &format, &stop, |data, t0, end, dev| {
+                loopback(&id, &format, &stop, trace, |data, t0, end, dev| {
+                    let arrived = qpc_now();
                     for (i, tx) in senders.iter_mut().enumerate() {
-                        tx.push(data, end);
+                        tx.push(data, end, arrived);
                         dropped[i].store(tx.dropped(), Ordering::Relaxed);
                     }
                     if volume_at.elapsed() >= Duration::from_millis(100) {
@@ -411,7 +464,7 @@ mod win {
         if measure {
             let (id, format, stop, rec) = (targets[0].id.clone(), format.clone(), stop.clone(), copy_rec.clone());
             threads.push(std::thread::spawn(move || {
-                loopback(&id, &format, &stop, |data, t0, _end, _dev| {
+                loopback(&id, &format, &stop, None, |data, t0, _end, _dev| {
                     if let Ok(mut r) = rec.try_lock() {
                         r.add(data, format.channels, t0, started.elapsed().as_secs_f64());
                     }
