@@ -17,6 +17,10 @@
 //!     --page uscita       parte dalla pagina "Uscita" (doc 12.18)
 //!     --snapshot <f.ppm>  salva un'immagine della finestra dopo l'avvio ed esce
 
+// Su Windows, nella build release (quella del pacchetto), niente console accanto alla finestra.
+// In debug resta, per vedere i messaggi.
+#![cfg_attr(all(windows, not(debug_assertions)), windows_subsystem = "windows")]
+
 mod app;
 #[cfg(windows)]
 mod copies;

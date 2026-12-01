@@ -1,0 +1,37 @@
+open-surround for Windows (x86_64, prebuilt, experimental)
+https://github.com/giacomomicoli/open-surround
+
+On Windows, Dolby Atmos for Headphones runs in Dolby Access: open-surround does not replace it
+and needs no DLL. What this package adds is a copy of the processed sound on other output
+devices: for example headphones with Dolby and, at the same time, speakers or a soundbar.
+
+Requirements
+  Windows 10 or 11, Dolby Access installed with Dolby Atmos for Headphones turned on for your
+  default output device, and at least one other output device. Keep spatial audio OFF on the
+  devices that receive the copy, or Dolby would process the sound twice.
+
+Use
+  1. Extract this folder anywhere and keep the three .exe files together.
+  2. Start os-ui.exe and open the "Uscita" page (bottom of the profile list).
+  3. Tick the devices that should play a copy of the default output device. The copy starts in
+     a few seconds and keeps going after you close the window.
+  The copy is made by os-mirror-serve.exe, a background process without a window. While at
+  least one device is ticked, the window also registers it to start when you log in
+  (HKCU\Software\Microsoft\Windows\CurrentVersion\Run, entry "open-surround-mirror"). A device
+  that is switched off stays ticked and plays again when it comes back; if you change the
+  default output device in Windows, the copy follows it.
+
+Good to know
+  - The default output device always plays. The copies arrive a few tens of milliseconds later
+    and include system sounds.
+  - The profiles and equalizer in the window do not control Dolby Access on Windows: change
+    them in the Dolby Access app. On Windows only the "Uscita" page has an effect.
+  - Settings, the background process log (mirror.log) and its status (mirror-status.json) are
+    in %APPDATA%\open-surround.
+  - If you move this folder, open os-ui.exe once from the new place: the login entry is updated.
+  - os-mirror.exe is a command-line tool for tests: "os-mirror list" shows the output devices.
+  - Windows may warn that the programs come from an unknown publisher: they are not signed.
+
+Uninstall
+  Untick all devices on the "Uscita" page (the login entry is removed and the background process
+  stops), then delete this folder and %APPDATA%\open-surround.

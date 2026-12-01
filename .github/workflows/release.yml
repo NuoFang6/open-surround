@@ -1,4 +1,5 @@
-# Pacchetto precompilato per Linux x86_64 (doc 12.15, "Pacchetto precompilato").
+# Pacchetti precompilati per Linux x86_64 (doc 12.15, "Pacchetto precompilato") e per Windows
+# x86_64 (doc 12.18, W3: finestra e copie su altri dispositivi, uno zip).
 # A ogni tag v* compila con dist/linux/package.sh e allega il tar.gz alla release del tag; a mano
 # (workflow_dispatch) lascia il pacchetto come artifact dell'esecuzione. Il DLL di Dolby non c'è:
 # lo aggiunge chi scarica.
@@ -109,9 +110,49 @@ jobs:
           name: open-surround-${{ steps.ver.outputs.v }}-linux-x86_64
           path: target/dist/*.tar.gz*
 
+  # Pacchetto per Windows (doc 12.18, W3): la finestra e le copie su altri dispositivi, in uno
+  # zip con il suo .sha256. Niente firma minisign: os-update non c'è su Windows.
+  windows-x86_64:
+    runs-on: windows-latest
+    needs: linux-x86_64
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - uses: dtolnay/rust-toolchain@683b588c487a69d01f6c6ddf40f036ff682cc2c8 # master
+        with:
+          toolchain: stable
+
+      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
+
+      - name: Pacchetto
+        shell: pwsh
+        env:
+          OS_GIT_COMMIT: ${{ github.sha }}
+        # La versione la controlla e la calcola il job Linux (tag uguale a Cargo.toml).
+        run: dist/windows/package.ps1 -Version "${{ needs.linux-x86_64.outputs.version }}"
+
+      - name: Prova del pacchetto (contenuto e avvio della finestra con --help, niente audio)
+        shell: pwsh
+        run: |
+          $d = "target/dist/open-surround-${{ needs.linux-x86_64.outputs.version }}-windows-x86_64"
+          foreach ($f in "os-ui.exe", "os-mirror-serve.exe", "os-mirror.exe", "LEGGIMI.txt", "versione.json") {
+            if (-not (Test-Path "$d/$f")) { throw "manca $f" }
+          }
+          Get-Content "$d/versione.json"
+          $p = Start-Process -FilePath "$d/os-ui.exe" -ArgumentList "--help" -Wait -PassThru
+          if ($p.ExitCode -ne 0) { throw "os-ui --help: codice $($p.ExitCode)" }
+          Get-Content "$d.zip.sha256"
+
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: open-surround-${{ needs.linux-x86_64.outputs.version }}-windows-x86_64
+          path: target/dist/*.zip*
+
   release:
     if: github.ref_type == 'tag'
-    needs: linux-x86_64
+    needs: [linux-x86_64, windows-x86_64]
     runs-on: ubuntu-latest
     permissions:
       contents: write
@@ -120,6 +161,10 @@ jobs:
         with:
           name: open-surround-${{ needs.linux-x86_64.outputs.version }}-linux-x86_64
 
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: open-surround-${{ needs.linux-x86_64.outputs.version }}-windows-x86_64
+
       - name: Release
         env:
           GH_TOKEN: ${{ github.token }}
@@ -127,4 +172,4 @@ jobs:
         run: |
           gh release view "$GITHUB_REF_NAME" > /dev/null 2>&1 \
             || gh release create "$GITHUB_REF_NAME" --title "$GITHUB_REF_NAME" --generate-notes
-          gh release upload "$GITHUB_REF_NAME" ./*.tar.gz* --clobber
+          gh release upload "$GITHUB_REF_NAME" ./*.tar.gz* ./*.zip* --clobber
