@@ -423,9 +423,12 @@ mod win {
         {
             let stop = stop.clone();
             std::thread::spawn(move || {
+                // Solo un Invio vero ferma: con lo stdin chiuso o vuoto (EOF, processo
+                // lanciato senza console) `read_line` torna subito con 0 e non deve fermare.
                 let mut line = String::new();
-                let _ = std::io::stdin().read_line(&mut line);
-                stop.store(true, Ordering::Relaxed);
+                if matches!(std::io::stdin().read_line(&mut line), Ok(n) if n > 0) {
+                    stop.store(true, Ordering::Relaxed);
+                }
             });
         }
         println!("Invio per fermare");
