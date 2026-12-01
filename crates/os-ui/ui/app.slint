@@ -109,6 +109,10 @@ export component AppWindow inherits Window {
     in property <bool> outputs-combined;
     in property <string> outputs-summary;
     in property <string> outputs-note;
+    // Su Windows (W3): le spunte scelgono le copie del principale, che suona sempre; niente
+    // sincronia.
+    in property <bool> outputs-copies;
+    in property <string> outputs-main;
     callback set-output(int, bool);
     callback set-outputs-sync(bool);
 
@@ -379,13 +383,21 @@ export component AppWindow inherits Window {
                     font-weight: 600;
                 }
                 Text {
-                    text: "I dispositivi su cui suona open-surround. Nessuno spuntato: decide il sistema. Uno: sempre quello. Due o più: tutti insieme, con Dolby su ognuno.";
+                    text: root.outputs-copies
+                        ? "Dolby Access elabora l'audio sull'uscita predefinita di Windows, che suona sempre. I dispositivi spuntati ricevono una copia di quell'audio, già con Dolby: tieni spento l'audio spaziale su di loro. La copia arriva qualche decina di ms dopo, e include anche i suoni di sistema."
+                        : "I dispositivi su cui suona open-surround. Nessuno spuntato: decide il sistema. Uno: sempre quello. Due o più: tutti insieme, con Dolby su ognuno.";
                     font-size: 12px;
                     wrap: word-wrap;
                     opacity: 0.8;
                 }
+                if root.outputs-copies: Text {
+                    text: root.outputs-main;
+                    font-size: 13px;
+                    font-weight: 600;
+                    wrap: word-wrap;
+                }
                 GroupBox {
-                    title: "Dispositivi";
+                    title: root.outputs-copies ? "Copia anche su" : "Dispositivi";
                     vertical-stretch: 1;
                     // Con molti dispositivi l'elenco scorre.
                     if root.outputs.length > 0: ListView {
@@ -413,13 +425,13 @@ export component AppWindow inherits Window {
                         vertical-alignment: top;
                     }
                 }
-                Switch {
+                if !root.outputs-copies: Switch {
                     text: "Sincronia fra i dispositivi";
                     enabled: root.outputs-combined;
                     checked <=> root.outputs-sync;
                     toggled => { root.set-outputs-sync(root.outputs-sync); }
                 }
-                Text {
+                if !root.outputs-copies: Text {
                     text: "Con due o più dispositivi. Accesa, i più veloci aspettano il più lento (il Bluetooth): l'audio resta a tempo con i video. Spenta, ognuno ha il suo ritardo: meglio per i giochi sulle cuffie con il filo.";
                     font-size: 12px;
                     wrap: word-wrap;

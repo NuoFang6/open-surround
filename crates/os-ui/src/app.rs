@@ -34,10 +34,15 @@ pub struct App {
     pub outputs_known: Option<bool>,
     /// Il nodo usa un'altra uscita, cambiata da fuori dopo il primo contatto.
     pub outputs_mismatch: bool,
+    /// Su Windows: le copie su più dispositivi (doc 12.18, W3).
+    #[cfg(windows)]
+    pub copies: crate::copies::Copies,
 }
 
 impl App {
     pub fn new(settings: Settings, path: PathBuf, socket: PathBuf, throttle: Throttle, error: String) -> App {
+        #[cfg(windows)]
+        let path_for_copies = path.clone();
         App {
             settings,
             path,
@@ -52,6 +57,8 @@ impl App {
             sent_outputs: None,
             outputs_known: None,
             outputs_mismatch: false,
+            #[cfg(windows)]
+            copies: crate::copies::Copies::new(path_for_copies),
         }
     }
 
@@ -61,6 +68,8 @@ impl App {
         if let Err(e) = self.settings.save(&self.path) {
             self.error = format!("Impostazioni non salvate: {e:#}");
         }
+        #[cfg(windows)]
+        self.copies.apply(self.settings.outputs());
         if !self.connected {
             return;
         }
@@ -187,6 +196,8 @@ impl App {
 
     /// Chiede lo stato al nodo; restituisce il testo da mostrare.
     pub fn poll(&mut self) -> String {
+        #[cfg(windows)]
+        self.copies.poll();
         match control::send(&self.socket, "stato") {
             Ok(Reply::Ok(text)) => {
                 let field = |k: &str| control::field(&text, k).unwrap_or("?").to_string();

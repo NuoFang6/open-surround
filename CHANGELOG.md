@@ -3,6 +3,25 @@
 All notable changes to open-surround. Versions follow [Semantic Versioning](https://semver.org/);
 before 1.0, a minor version may add features or change behaviour.
 
+## Unreleased
+
+### Added
+- **Windows: copies to other devices** (experimental), on the **Uscita** page of the settings
+  window. The default output device, where Dolby Access does the processing, always plays; the
+  ticked devices receive a copy of its sound, already processed. A background process,
+  `os-mirror-serve`, does the copying: the window starts it and registers it to start at login
+  while at least one device is ticked. It corrects the clock drift between devices, keeps the
+  copy at full level whatever the volume of the default device, reconnects a device that is
+  switched off and on again, and follows a change of the default device. The copy arrives a few
+  tens of milliseconds late and includes system sounds; keep spatial audio off on the devices
+  that receive it.
+- `os-mirror` (Windows): `--trace` writes per-packet CSV files for diagnosis.
+
+### Fixed
+- `os-mirror` (Windows): the drift estimate now uses the arrival time of the loopback packets,
+  whose own timestamps are about 20 ms late. Before, the drift between two devices was corrected
+  in jumps every few minutes instead of continuously. (#33)
+
 ## 0.4.0 — 2026-11-29
 
 ### Added
