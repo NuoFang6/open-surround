@@ -320,6 +320,25 @@ fn build(app: &Rc<RefCell<App>>) -> Result<AppWindow> {
             }
         });
     }
+
+    // Avvio automatico: il servizio utente. Lo stato è solo quello di systemd — non lo si copia
+    // nel file delle impostazioni, che altrimenti potrebbe raccontare una cosa diversa da quella
+    // che systemd fa davvero.
+    #[cfg(not(windows))]
+    {
+        let a = app.clone();
+        let weak = ui.as_weak();
+        ui.on_set_autostart(move |on| {
+            let mut s = a.borrow_mut();
+            match os_profiles::service::set_autostart(on) {
+                Ok(()) => s.error.clear(),
+                Err(e) => s.error = format!("Avvio automatico non cambiato: {e:#}"),
+            }
+            if let Some(ui) = weak.upgrade() {
+                refresh(&ui, &s, true);
+            }
+        });
+    }
     Ok(ui)
 }
 
@@ -373,6 +392,14 @@ fn main() -> Result<()> {
             }
             let _ = slint::quit_event_loop();
         });
+    }
+
+    // Avvio automatico: lo stato è quello di systemd, l'unica cosa che conta davvero.
+    #[cfg(target_os = "linux")]
+    {
+        ui.set_autostart_here(true);
+        ui.set_autostart(os_profiles::service::autostart_enabled());
+        ui.set_autostart_note("Avvia il nodo all'accesso, così l'audio è pronto senza aprire la finestra.".into());
     }
 
     ui.set_version_text(format!("open-surround {}", os_profiles::version::describe()).into());
