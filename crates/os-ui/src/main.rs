@@ -25,6 +25,8 @@ mod app;
 #[cfg(windows)]
 mod copies;
 #[cfg(target_os = "linux")]
+mod tray;
+#[cfg(target_os = "linux")]
 mod update;
 mod view;
 
@@ -200,6 +202,19 @@ fn build(app: &Rc<RefCell<App>>) -> Result<AppWindow> {
     ui.set_profiles(ModelRc::new(VecModel::from(names)));
     refresh(&ui, &app.borrow(), true);
 
+    // Uscita completa: ferma il servizio (che chiude il nodo) e la finestra.
+    #[cfg(not(windows))]
+    {
+        ui.set_quit_here(true);
+        let weak = ui.as_weak();
+        ui.on_quit_all(move || {
+            let _ = os_profiles::service::stop();
+            if let Some(ui) = weak.upgrade() {
+                let _ = ui.hide();
+            }
+            let _ = slint::quit_event_loop();
+        });
+    }
     // Un'azione dell'utente: cambia Settings, aggiorna la finestra, salva e manda al nodo.
     // `slider`: viene da uno slider del GEQ, quindi invio limitato (al più uno ogni
     // GEQ_INTERVAL) e niente ricostruzione degli slider.
@@ -417,8 +432,94 @@ fn main() -> Result<()> {
         });
     }
 
-    ui.run()?;
+    // Icona nella barra di stato: stato del nodo, interruttore generale, uscita completa.
+    #[cfg(target_os = "linux")]
+    let tray = wire_tray(&ui, &app, &args);
+
+    // L'icona rilegge lo stato ogni pochi secondi, così il menu non è mai vecchio.
+    #[cfg(target_os = "linux")]
+    let tray_timer = {
+        let timer = Timer::default();
+        if let Some(t) = &tray {
+            let t = t.handle.clone();
+            timer.start(TimerMode::Repeated, Duration::from_secs(3), move || t.refresh());
+        }
+        timer
+    };
+
+    // Con l'icona nella barra di stato, chiudere la finestra deve solo nasconderla: `hide()`
+    // toglie l'ultimo riferimento che tiene vivo il loop, quindi `run()` lo farebbe finire e
+    // l'icona sparirebbe con il processo. `run_event_loop_until_quit` lascia il loop acceso
+    // finché non lo si chiede ("Esci" o la voce dell'icona). Senza icona (Windows, o se non è
+    // partita) vale il comportamento di `run()`: chiusa la finestra, il programma esce.
+    #[cfg(target_os = "linux")]
+    let keep_alive = tray.is_some();
+    #[cfg(not(target_os = "linux"))]
+    let keep_alive = false;
+    if keep_alive {
+        ui.show()?;
+        slint::run_event_loop_until_quit()?;
+        ui.hide()?;
+    } else {
+        ui.run()?;
+    }
+    // Le variabili vanno tenute vive fino a qui: i timer si fermano alla distruzione.
+    #[cfg(target_os = "linux")]
+    {
+        drop(tray_timer);
+        drop(tray);
+    }
     Ok(())
+}
+
+/// L'icona nella barra di stato: la avvia e collega i suoi comandi alla finestra.
+///
+/// Il timer legge il canale dell'icona (che sta nel thread D-Bus) e agisce sulla finestra:
+/// mostrarla, cambiare l'interruttore, uscire. L'icona non tocca lo stato dell'app da sola.
+#[cfg(target_os = "linux")]
+fn wire_tray(ui: &AppWindow, app: &Rc<RefCell<App>>, args: &Args) -> Option<TrayKeep> {
+    let handle = Rc::new(tray::start(args.socket.clone(), args.settings.clone())?);
+    let timer = Timer::default();
+    let (weak, app_t, tray) = (ui.as_weak(), app.clone(), handle.clone());
+    timer.start(TimerMode::Repeated, Duration::from_millis(500), move || {
+        for action in tray.poll() {
+            let Some(ui) = weak.upgrade() else { return };
+            match action {
+                tray::TrayAction::Show => {
+                    // `show()` su una finestra già visibile non la porta davanti: se è dietro o
+                    // ridotta a icona, il clic sull'icona sembrerebbe non fare niente. Si nasconde
+                    // e si rimostra, che il window manager tratta come una mappa nuova (porta la
+                    // finestra davanti) e toglie la riduzione a icona.
+                    let _ = ui.hide();
+                    let _ = ui.show();
+                    ui.window().set_minimized(false);
+                    ui.window().request_redraw();
+                }
+                tray::TrayAction::ToggleDolby => {
+                    let mut a = app_t.borrow_mut();
+                    let on = !a.settings.dolby();
+                    a.settings.set_dolby(on);
+                    a.flush();
+                    refresh(&ui, &a, true);
+                }
+                tray::TrayAction::Quit => {
+                    let _ = os_profiles::service::stop();
+                    let _ = ui.hide();
+                    let _ = slint::quit_event_loop();
+                    return;
+                }
+            }
+        }
+    });
+    // Il timer si spegne quando muore il suo `Timer`: la finestra lo tiene vivo finché vive.
+    Some(TrayKeep { _timer: timer, handle })
+}
+
+/// Quello che la finestra tiene vivo per l'icona: il timer che legge i comandi e l'icona.
+#[cfg(target_os = "linux")]
+struct TrayKeep {
+    _timer: Timer,
+    handle: Rc<tray::TrayHandle>,
 }
 
 /// Preferenze, avviso sul DLL all'avvio e callback degli aggiornamenti.

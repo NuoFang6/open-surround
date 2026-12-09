@@ -102,6 +102,8 @@ export component AppWindow inherits Window {
     // Il servizio è fermo e la finestra non è riuscita ad avviarlo: il pulsante lo dice.
     in property <bool> node-stopped;
     callback start-node;
+    // Linux: "Esci da tutto" ferma anche il servizio, che è ciò che tiene in vita il nodo.
+    in property <bool> quit-here;
     in property <string> error;
 
     // Pagina a destra: 0 i controlli del profilo attivo, 1 la sezione "Uscita".
@@ -152,6 +154,8 @@ export component AppWindow inherits Window {
     callback set-leveler(bool);
     callback set-geq(int, float);
     callback reset();
+    // Chiude tutto: finestra e servizio (che tiene in vita il nodo).
+    callback quit-all();
 
     // Avvio automatico all'accesso (servizio utente).
     in-out property <bool> autostart: true;
@@ -502,6 +506,11 @@ export component AppWindow inherits Window {
                     text: "Cerca aggiornamenti";
                     enabled: !root.update-busy;
                     clicked => { root.check-updates(); }
+                }
+                Rectangle { }
+                if root.quit-here: Button {
+                    text: "Esci da tutto";
+                    clicked => { root.quit-all(); }
                 }
             }
             if root.update-message != "": Text {
