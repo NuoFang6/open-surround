@@ -2,7 +2,7 @@
 //! con un nodo finto).
 
 use std::path::PathBuf;
-use std::time::Instant;
+use std::time::{Duration, Instant};
 
 use os_profiles::control::{self, Reply};
 use os_profiles::outputs::{Choice, Listing};
@@ -36,6 +36,8 @@ pub struct App {
     pub outputs_mismatch: bool,
     /// Il dispositivo su cui suona l'uscita adesso, secondo il nodo (`dispositivo=` di `stato`).
     pub active_device: Option<String>,
+    /// Ultimo tentativo di avviare il servizio, per non ripeterlo a ogni interrogazione.
+    pub start_attempt: Option<Instant>,
     /// Su Windows: le copie su più dispositivi (doc 12.18, W3).
     #[cfg(windows)]
     pub copies: crate::copies::Copies,
@@ -60,6 +62,7 @@ impl App {
             outputs_known: None,
             outputs_mismatch: false,
             active_device: None,
+            start_attempt: None,
             #[cfg(windows)]
             copies: crate::copies::Copies::new(path_for_copies),
         }
@@ -275,8 +278,32 @@ impl App {
             }
             Err(_) => {
                 self.lost();
+                // Il servizio è fermo (per esempio dopo "完全退出"): lo si riavvia da qui, così
+                // riaprire la finestra basta a riavere l'audio. Un tentativo ogni tanto, non a
+                // ogni interrogazione: un fallimento non deve martellare systemd.
+                self.ensure_service();
                 format!("节点未运行（{}）", self.socket.display())
             }
+        }
+    }
+
+    /// Avvia il servizio se è fermo e non lo si è già provato da poco. Sul thread della finestra
+    /// è un `systemctl start` che torna subito (il servizio parte in background); il primo
+    /// contatto utile arriva all'interrogazione successiva.
+    fn ensure_service(&mut self) {
+        const RETRY: Duration = Duration::from_secs(10);
+        let now = Instant::now();
+        if self.start_attempt.is_some_and(|t| now.duration_since(t) < RETRY) {
+            return;
+        }
+        // Solo se il servizio esiste: senza unità (avvio a mano di os-pipewire) non si tocca
+        // niente.
+        if !os_profiles::vsm::service_known() {
+            return;
+        }
+        self.start_attempt = Some(now);
+        if let Err(e) = os_profiles::vsm::start_service() {
+            self.error = format!("无法启动服务：{e:#}");
         }
     }
 }

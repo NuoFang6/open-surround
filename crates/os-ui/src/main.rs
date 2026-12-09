@@ -25,6 +25,8 @@ mod app;
 #[cfg(windows)]
 mod copies;
 #[cfg(target_os = "linux")]
+mod single;
+#[cfg(target_os = "linux")]
 mod tray;
 #[cfg(target_os = "linux")]
 mod update;
@@ -124,7 +126,11 @@ fn refresh(ui: &AppWindow, app: &App, rebuild: bool) {
     refresh_outputs(ui, app, rebuild);
     refresh_eq(ui, app, rebuild);
     #[cfg(not(windows))]
-    ui.set_node_ok(app.connected);
+    {
+        ui.set_node_ok(app.connected);
+        // Il servizio è fermo e la finestra non è riuscita ad avviarlo: il pulsante lo dice.
+        ui.set_node_stopped(!app.connected && os_profiles::vsm::service_known());
+    }
     ui.set_error(SharedString::from(app.error.as_str()));
 }
 
@@ -450,6 +456,25 @@ fn build(app: &Rc<RefCell<App>>) -> Result<AppWindow> {
             let _ = slint::quit_event_loop();
         });
     }
+
+    // "启动节点": avvia il servizio fermo. Serve dopo "完全退出": riaprendo la finestra dal menu
+    // il nodo deve tornare, e la finestra lo fa già da sola, ma un pulsante lo rende esplicito.
+    #[cfg(not(windows))]
+    {
+        let a = app.clone();
+        let weak = ui.as_weak();
+        ui.on_start_node(move || {
+            let mut s = a.borrow_mut();
+            match os_profiles::vsm::start_service() {
+                Ok(()) => s.error.clear(),
+                Err(e) => s.error = format!("无法启动服务：{e:#}"),
+            }
+            s.start_attempt = Some(Instant::now());
+            if let Some(ui) = weak.upgrade() {
+                refresh(&ui, &s, true);
+            }
+        });
+    }
     Ok(ui)
 }
 
@@ -466,6 +491,23 @@ fn eq_rows(app: &App) -> Vec<view::EqLine> {
 
 fn main() -> Result<()> {
     let args = Args::parse()?;
+    // Una sola finestra per sessione: il secondo avvio chiede alla prima di mostrarsi ed esce.
+    // Senza questo, due avvii dal menu davano due finestre e due icone nella barra di stato
+    // (l'oggetto D-Bus dell'icona ha il pid nel nome, quindi non si sovrappongono).
+    #[cfg(target_os = "linux")]
+    let instance = match single::Instance::acquire(&single::default_path()?) {
+        Ok(Some(i)) => Some(i),
+        Ok(None) => {
+            eprintln!("open-surround è già aperto: ho chiesto alla finestra esistente di mostrarsi");
+            return Ok(());
+        }
+        Err(e) => {
+            // Senza il socket (XDG_RUNTIME_DIR assente) la finestra funziona lo stesso: si perde
+            // solo la protezione dalle copie.
+            eprintln!("istanza unica non attiva: {e:#}");
+            None
+        }
+    };
     let (settings, error) = match Settings::load(&args.settings) {
         Ok(s) => (s, String::new()),
         Err(e) => (Settings::default(), format!("设置无法读取，使用默认值：{e:#}")),
@@ -508,7 +550,25 @@ fn main() -> Result<()> {
     // Icona nella barra di stato: stato del nodo, interruttore generale, uscita completa.
     #[cfg(target_os = "linux")]
     let tray = wire_tray(&ui, &app, &args);
-    // L'icona rilegge lo stato ogni pochi secondi, così il menu non è mai vecchio.
+
+    // Un secondo avvio ha chiesto di mostrare la finestra: la si tira su.
+    #[cfg(target_os = "linux")]
+    let single_timer = {
+        let timer = Timer::default();
+        if let Some(i) = &instance {
+            let rx = i.requests();
+            let weak = ui.as_weak();
+            timer.start(TimerMode::Repeated, Duration::from_millis(250), move || {
+                for single::Request::Show in rx.try_iter() {
+                    if let Some(ui) = weak.upgrade() {
+                        let _ = ui.show();
+                        ui.window().request_redraw();
+                    }
+                }
+            });
+        }
+        timer
+    };    // L'icona rilegge lo stato ogni pochi secondi, così il menu non è mai vecchio.
     #[cfg(target_os = "linux")]
     let tray_timer = {
         let timer = Timer::default();
@@ -565,6 +625,8 @@ fn main() -> Result<()> {
     {
         drop(tray_timer);
         drop(tray);
+        drop(single_timer);
+        drop(instance);
     }
     Ok(())
 }

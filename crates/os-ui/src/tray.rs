@@ -11,7 +11,6 @@
 //! finestra riceve i comandi da un canale.
 
 use std::path::PathBuf;
-use std::process::Command;
 use std::sync::mpsc::{channel, Sender};
 use std::sync::{Arc, Mutex};
 
@@ -182,7 +181,7 @@ impl TrayHandle {
 
     /// Ferma il servizio: è così che si esce davvero (finestra e nodo).
     pub fn stop_service() {
-        let _ = Command::new("systemctl").args(["--user", "stop", "open-surround.service"]).status();
+        let _ = os_profiles::vsm::stop_service();
     }
 }
 

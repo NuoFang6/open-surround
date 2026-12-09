@@ -216,6 +216,55 @@ pub fn autostart_enabled() -> bool {
         .unwrap_or(false)
 }
 
+/// Il servizio sta girando adesso?
+pub fn service_running() -> bool {
+    Command::new("systemctl")
+        .args(["--user", "is-active", "open-surround.service"])
+        .output()
+        .map(|o| o.status.success() && String::from_utf8_lossy(&o.stdout).trim() == "active")
+        .unwrap_or(false)
+}
+
+/// L'unità `open-surround.service` esiste (installata)? Senza di lei non c'è niente da avviare:
+/// il nodo è partito a mano, e la finestra non deve provare a gestirlo.
+pub fn service_known() -> bool {
+    Command::new("systemctl")
+        .args(["--user", "cat", "open-surround.service"])
+        .output()
+        .map(|o| o.status.success())
+        .unwrap_or(false)
+}
+
+/// Avvia il servizio (e con lui il nodo), se non è già in moto. `Ok(true)` se il comando è
+/// andato a buon fine.
+///
+/// Serve alla finestra: dopo "完全退出" il servizio è fermo, e senza questo la finestra riaperta
+/// dal menu resterebbe a dire "节点未运行" senza modo di ripartire.
+pub fn start_service() -> Result<()> {
+    let out = Command::new("systemctl")
+        .args(["--user", "start", "open-surround.service"])
+        .output()
+        .context("esecuzione di systemctl")?;
+    if !out.status.success() {
+        let err = String::from_utf8_lossy(&out.stderr);
+        anyhow::bail!("systemctl --user start open-surround.service: {}", err.trim());
+    }
+    Ok(())
+}
+
+/// Ferma il servizio (e con lui il nodo).
+pub fn stop_service() -> Result<()> {
+    let out = Command::new("systemctl")
+        .args(["--user", "stop", "open-surround.service"])
+        .output()
+        .context("esecuzione di systemctl")?;
+    if !out.status.success() {
+        let err = String::from_utf8_lossy(&out.stderr);
+        anyhow::bail!("systemctl --user stop open-surround.service: {}", err.trim());
+    }
+    Ok(())
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

@@ -143,6 +143,9 @@ export component AppWindow inherits Window {
     callback set-autostart(bool);
     // Chiude tutto: finestra e servizio.
     callback quit-all;
+    // Avvia il servizio se è fermo (la finestra lo fa anche da sola, questo è il pulsante).
+    in property <bool> node-stopped;
+    callback start-node;
 
     // Aggiornamenti (doc 12.15, "Aggiornamenti")
     in property <string> version-text;
@@ -556,6 +559,11 @@ export component AppWindow inherits Window {
                     font-size: 12px;
                     vertical-alignment: center;
                     overflow: elide;
+                    horizontal-stretch: 1;
+                }
+                if root.node-stopped: Button {
+                    text: "启动节点";
+                    clicked => { root.start-node(); }
                 }
             }
             if root.error != "": Text {
