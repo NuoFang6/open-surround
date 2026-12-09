@@ -11,6 +11,7 @@ pub mod blob;
 pub mod check;
 pub mod control;
 pub mod model;
+pub mod output_eq;
 pub mod outputs;
 pub mod settings;
 pub mod version;
@@ -18,5 +19,6 @@ pub mod wire;
 
 pub use blob::{DafmProfile, DapVrInit, DapVrRuntime, Decoded, DolbyContext, D5e60007};
 pub use model::{resolve, Custom, Ieq, Profile};
+pub use output_eq::{Curve as OutputEqCurve, DeviceEq};
 pub use outputs::{Choice, Output, Routing};
 pub use settings::{Kind, Settings};

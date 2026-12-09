@@ -149,6 +149,9 @@ pub fn sync_command(on: bool) -> String {
     format!("sincronia {}", on_off(on))
 }
 
+/// Il comando che fa rileggere al nodo la calibrazione del dispositivo su cui suona l'uscita.
+pub const EQ_COMMAND: &str = "eq";
+
 #[cfg(test)]
 mod tests {
     use super::*;
