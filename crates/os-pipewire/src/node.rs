@@ -495,6 +495,9 @@ struct Volumes {
     master: f32,
     vols: [Vec<f32>; 2],
     mute: [bool; 2],
+    /// Mute messo dal nodo per seguire il dispositivo fisico (non dall'utente): solo quello si
+    /// toglie quando il fisico torna acceso.
+    followed: [bool; 2],
     verbose: bool,
 }
 
@@ -567,6 +570,8 @@ impl Volumes {
         }
         if let Some(m) = p.mute {
             self.mute[idx] = m;
+            // Un mute messo dall'utente sul nostro sink non è "seguito": il nodo non lo toglierà.
+            self.followed[idx] = false;
         }
         let neutral = p.soft_volumes.is_some_and(|s| s.iter().all(|&x| x == 1.0)) && p.soft_mute != Some(true);
         if !neutral {
@@ -585,7 +590,41 @@ impl Volumes {
                 self.vols[o] = vec![master; self.vols[o].len()];
             }
             self.mute[o] = self.mute[idx];
+            self.followed[o] = self.followed[idx];
             self.set_props(o);
+        }
+    }
+
+    /// Il dispositivo fisico è stato messo in muto (o tolto): i sink del nodo mostrano lo stesso
+    /// stato, così l'interfaccia non racconta una cosa diversa da quella che si sente. Un mute
+    /// messo dall'utente sui nostri sink vince: quando il fisico torna acceso si toglie solo il
+    /// mute che aveva messo il nodo.
+    fn follow_mute(&mut self, muted: bool) {
+        for idx in 0..2 {
+            if muted {
+                if self.mute[idx] {
+                    // Già muto: se l'ha messo l'utente resta suo, altrimenti è nostro.
+                    continue;
+                }
+                self.mute[idx] = true;
+                self.followed[idx] = true;
+                self.set_props(idx);
+            } else {
+                if !self.followed[idx] {
+                    continue;
+                }
+                self.mute[idx] = false;
+                self.followed[idx] = false;
+                self.set_props(idx);
+            }
+        }
+        let master = if self.mute.iter().any(|&m| m) { 0.0 } else { self.vols[0].iter().copied().fold(0.0, f32::max) };
+        if master != self.master {
+            self.master = master;
+            self.publish();
+            if self.verbose {
+                eprintln!("volume dopo il modulo: {:.4} (mute del dispositivo fisico: {muted})", self.master * self.fixed);
+            }
         }
     }
 }
@@ -727,6 +766,7 @@ pub fn run(args: Args) -> Result<()> {
         master: 1.0,
         vols: [vec![1.0; args.channels], vec![1.0; 2]],
         mute: [false; 2],
+        followed: [false; 2],
         verbose,
     }));
 
@@ -887,12 +927,17 @@ pub fn run(args: Args) -> Result<()> {
     let dest_t = dest.clone();
     let ctl_t = ctl.clone();
     let physical_t = physical.clone();
+    let volumes_t = volumes.clone();
     let timer = mainloop.loop_().add_timer(move |_| {
         dest_t.borrow_mut().tick();
         // Il dispositivo raggiunto dall'uscita può cambiare in automatica (o con la combinata):
         // la calibrazione segue quello vero, non la scelta salvata.
         let device = physical_t.borrow().current().map(str::to_string);
         ctl_t.borrow_mut().refresh_eq(device.as_deref());
+        // Mute del dispositivo fisico → mute dei nostri sink.
+        if let Some(muted) = physical_t.borrow_mut().take_mute_change() {
+            volumes_t.borrow_mut().follow_mute(muted);
+        }
         let lat = sh_t.latency.load(Ordering::Relaxed);
         if sh_t.stats.cycles.load(Ordering::Relaxed) > 0 && lat != published.get() {
             published.set(lat);
