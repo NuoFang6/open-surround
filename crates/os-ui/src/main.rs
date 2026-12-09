@@ -27,6 +27,9 @@ mod copies;
 #[cfg(target_os = "linux")]
 mod update;
 mod view;
+// Una sola finestra per sessione: il socket che la tiene (solo Linux).
+#[cfg(target_os = "linux")]
+mod single;
 
 use std::cell::RefCell;
 use std::path::{Path, PathBuf};
@@ -302,6 +305,23 @@ fn build(app: &Rc<RefCell<App>>) -> Result<AppWindow> {
 
 fn main() -> Result<()> {
     let args = Args::parse()?;
+    // Una sola finestra per sessione: il secondo avvio chiede alla prima di mostrarsi ed esce.
+    // Senza questo, due avvii dal menu danno due finestre sugli stessi controlli, e una modifica
+    // fatta in una non si vede nell'altra.
+    #[cfg(target_os = "linux")]
+    let instance = match single::Instance::acquire(&single::default_path()?) {
+        Ok(Some(i)) => Some(i),
+        Ok(None) => {
+            eprintln!("open-surround è già aperto: ho chiesto alla finestra esistente di mostrarsi");
+            return Ok(());
+        }
+        Err(e) => {
+            // Senza il socket (XDG_RUNTIME_DIR assente) la finestra funziona lo stesso: si perde
+            // solo la protezione dalle copie.
+            eprintln!("istanza unica non attiva: {e:#}");
+            None
+        }
+    };
     let (settings, error) = match Settings::load(&args.settings) {
         Ok(s) => (s, String::new()),
         Err(e) => (Settings::default(), format!("Impostazioni illeggibili, uso i default: {e:#}")),
@@ -326,6 +346,14 @@ fn main() -> Result<()> {
     ui.set_page(args.page);
     ui.set_node_status(status.into());
     refresh(&ui, &app.borrow(), true);
+
+    // Un secondo avvio ha chiesto di mostrare la finestra: la si tira su. L'ascolto sta in un
+    // thread suo (`single.rs`); `instance` resta vivo fino alla fine di `main`, e il suo `Drop`
+    // toglie il socket.
+    #[cfg(target_os = "linux")]
+    if let Some(instance) = &instance {
+        instance.show_on_request(&ui);
+    }
 
     // Stato del nodo ogni POLL.
     let poll = Timer::default();
