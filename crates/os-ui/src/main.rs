@@ -561,7 +561,11 @@ fn main() -> Result<()> {
             timer.start(TimerMode::Repeated, Duration::from_millis(250), move || {
                 for single::Request::Show in rx.try_iter() {
                     if let Some(ui) = weak.upgrade() {
+                        // Come per l'icona: una finestra già visibile ma dietro non si porta
+                        // davanti con `show()`.
+                        let _ = ui.hide();
                         let _ = ui.show();
+                        ui.window().set_minimized(false);
                         ui.window().request_redraw();
                     }
                 }
@@ -660,8 +664,13 @@ fn wire_tray(ui: &AppWindow, app: &Rc<RefCell<App>>, args: &Args) -> Option<Tray
             let Some(ui) = weak.upgrade() else { return };
             match action {
                 tray::TrayAction::Show => {
-                    use slint::ComponentHandle as _;
+                    // `show()` su una finestra già visibile non la porta davanti: se è dietro o
+                    // ridotta a icona, il clic sull'icona sembrerebbe non fare niente. Si nasconde
+                    // e si rimostra, che il window manager tratta come una mappa nuova (porta la
+                    // finestra davanti) e toglie la riduzione a icona.
+                    let _ = ui.hide();
                     let _ = ui.show();
+                    ui.window().set_minimized(false);
                     ui.window().request_redraw();
                 }
                 tray::TrayAction::ToggleDolby => {
