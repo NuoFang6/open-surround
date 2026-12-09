@@ -13,3 +13,7 @@ anyhow = "1"
 os-dap-core = { path = "../os-dap-core" }
 serde = { version = "1", features = ["derive"] }
 serde_json = "1"
+
+# Presa in consegna di virtual-surround-manager: SIGTERM ai suoi processi (solo Linux).
+[target.'cfg(unix)'.dependencies]
+libc = "0.2"
