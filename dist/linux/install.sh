@@ -89,5 +89,5 @@ systemctl --user daemon-reload
 
 echo "installato. Per avviare il nodo ora e a ogni accesso:"
 echo "  systemctl --user enable --now open-surround"
-echo "poi rendere predefinito il sink open-surround-stereo (o open-surround-7.1) e aprire"
-echo "open-surround dal menu (os-ui)."
+echo "poi aprire open-surround dal menu (os-ui). Non serve cambiare il sink predefinito:"
+echo "il nodo prende i flussi delle applicazioni da solo e lascia il dispositivo fisico come predefinito."

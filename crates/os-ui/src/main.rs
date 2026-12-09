@@ -25,6 +25,8 @@ mod app;
 #[cfg(windows)]
 mod copies;
 #[cfg(target_os = "linux")]
+mod tray;
+#[cfg(target_os = "linux")]
 mod update;
 mod view;
 
@@ -72,7 +74,8 @@ impl Args {
                     a.page = match val()?.as_str() {
                         "profili" => 0,
                         "uscita" => 1,
-                        p => bail!("--page: profili o uscita, non {p}"),
+                        "calibrazione" => 2,
+                        p => bail!("--page: profili, uscita o calibrazione, non {p}"),
                     }
                 }
                 "--snapshot" => a.snapshot = Some(val()?.into()),
@@ -119,9 +122,58 @@ fn refresh(ui: &AppWindow, app: &App, rebuild: bool) {
         }
     }
     refresh_outputs(ui, app, rebuild);
+    refresh_eq(ui, app, rebuild);
     #[cfg(not(windows))]
     ui.set_node_ok(app.connected);
     ui.set_error(SharedString::from(app.error.as_str()));
+}
+
+/// La sezione "校准": le righe e il riepilogo.
+fn refresh_eq(ui: &AppWindow, app: &App, rebuild: bool) {
+    #[cfg(windows)]
+    {
+        let _ = (ui, app, rebuild);
+    }
+    #[cfg(not(windows))]
+    {
+        let present = app
+            .listing
+            .as_ref()
+            .map(|l| l.devices.iter().filter(|e| e.present).map(|e| os_profiles::Output::new(e.name.as_str(), e.description.as_str())).collect::<Vec<_>>())
+            .unwrap_or_default();
+        let active = app.active_device.as_deref();
+        let rows: Vec<EqRow> = view::eq_lines(&app.settings, &present, active)
+            .into_iter()
+            .map(|l| EqRow { name: l.name.into(), description: l.description.into(), active: l.active, enabled: l.enabled, file: l.file.into(), note: l.note.into() })
+            .collect();
+        let current = ui.get_eqs();
+        let model = current.as_any().downcast_ref::<VecModel<EqRow>>().filter(|m| m.row_count() == rows.len());
+        match model {
+            Some(m) if !rebuild => {
+                for (i, r) in rows.into_iter().enumerate() {
+                    if m.row_data(i).as_ref() != Some(&r) {
+                        m.set_row_data(i, r);
+                    }
+                }
+            }
+            _ => ui.set_eqs(ModelRc::new(VecModel::from(rows))),
+        }
+        ui.set_eq_here(true);
+        ui.set_eq_summary(view::eq_summary(&app.settings, active).into());
+        ui.set_eq_note(eq_note(app).into());
+    }
+}
+
+/// La nota della sezione "校准": senza nodo non si sa quale dispositivo sta suonando.
+#[cfg(not(windows))]
+fn eq_note(app: &App) -> &'static str {
+    if !app.connected {
+        "节点未运行：无法确定当前输出设备，EQ 在节点启动后按设备生效。"
+    } else if app.active_device.is_none() {
+        "输出还没有连接到设备。"
+    } else {
+        ""
+    }
 }
 
 /// La sezione "Uscita". Le caselle si ricreano a ogni azione dell'utente (`rebuild`): una casella
@@ -162,7 +214,7 @@ fn refresh_outputs(ui: &AppWindow, app: &App, rebuild: bool) {
         ui.set_outputs_copies(true);
         ui.set_outputs_summary(view::copies_summary(saved).into());
         let main = app.copies.main_name().map_or("nessuna uscita predefinita".to_string(), |n| n.to_string());
-        ui.set_outputs_main(format!("Principale: {main}").into());
+        ui.set_outputs_main(format!("主输出：{main}").into());
         let (ok, text) = view::copies_status(saved, app.copies.status.as_ref(), os_mirror::status::now_unix(), &app.copies.problem);
         ui.set_node_ok(ok);
         ui.set_node_status(text.into());
@@ -179,11 +231,11 @@ fn refresh_outputs(ui: &AppWindow, app: &App, rebuild: bool) {
 #[cfg(not(windows))]
 fn linux_outputs_note(app: &App) -> &'static str {
     if !app.connected {
-        "Il nodo non è in esecuzione: l'elenco dei dispositivi presenti non è disponibile. La scelta si salva e vale al suo avvio."
+        "节点未运行：无法列出当前设备。选择会被保存，在节点启动后生效。"
     } else if app.outputs_known == Some(false) {
-        "Il nodo in esecuzione non conosce la scelta delle uscite: va aggiornato e riavviato (systemctl --user restart open-surround)."
+        "正在运行的节点不支持输出选择：请更新并重启（systemctl --user restart open-surround）。"
     } else if app.outputs_mismatch {
-        "Il nodo usa un'altra uscita, cambiata da fuori della finestra: una modifica qui la sostituisce."
+        "节点正在使用另一个输出（在窗口外被改动）：在这里修改会覆盖它。"
     } else {
         ""
     }
@@ -297,14 +349,126 @@ fn build(app: &Rc<RefCell<App>>) -> Result<AppWindow> {
             false,
         )
     });
+
+    // 校准: la curva di un dispositivo. La finestra scrive il file delle impostazioni e manda
+    // `eq` al nodo, che rilegge la curva per il dispositivo su cui suona l'uscita.
+    #[cfg(not(windows))]
+    {
+        let f = act.clone();
+        let a = app.clone();
+        ui.on_set_eq_enabled(move |i, on| {
+            let Some(line) = usize::try_from(i).ok().and_then(|i| eq_rows(&a.borrow()).into_iter().nth(i)) else { return };
+            f(
+                &|s| {
+                    let path = s.eq_for(&line.name).path;
+                    s.set_eq(&line.name, on, &path);
+                    Ok(())
+                },
+                false,
+            );
+            a.borrow_mut().send_eq();
+        });
+        let a = app.clone();
+        ui.on_pick_eq_file(move |i| {
+            let Some(line) = usize::try_from(i).ok().and_then(|i| eq_rows(&a.borrow()).into_iter().nth(i)) else { return };
+            let start = {
+                let s = a.borrow();
+                let p = s.settings.eq_for(&line.name).path;
+                std::path::Path::new(&p).parent().filter(|d| !d.as_os_str().is_empty()).map(|d| d.to_path_buf())
+            };
+            let mut dialog = rfd::FileDialog::new().set_title("选择 Equalizer APO 曲线").add_filter("参数 EQ", &["txt", "TXT"]);
+            if let Some(dir) = start {
+                dialog = dialog.set_directory(dir);
+            }
+            let Some(path) = dialog.pick_file() else { return };
+            let text = path.display().to_string();
+            // La curva si controlla prima di salvarla: un file sbagliato non deve arrivare al
+            // nodo e restare lì.
+            match os_profiles::OutputEqCurve::load(&path) {
+                Ok(c) => {
+                    let mut s = a.borrow_mut();
+                    s.settings.set_eq(&line.name, true, &text);
+                    s.error = format!("曲线已加载：{} 段，增益 {:+.2} dB", c.filters.len(), c.gain_db);
+                    s.flush();
+                    drop(s);
+                    a.borrow_mut().send_eq();
+                }
+                Err(e) => {
+                    a.borrow_mut().error = format!("曲线无法使用：{e:#}");
+                }
+            }
+        });
+        let f = act.clone();
+        let a = app.clone();
+        ui.on_clear_eq_file(move |i| {
+            let Some(line) = usize::try_from(i).ok().and_then(|i| eq_rows(&a.borrow()).into_iter().nth(i)) else { return };
+            f(
+                &|s| {
+                    s.set_eq(&line.name, false, "");
+                    Ok(())
+                },
+                false,
+            );
+            a.borrow_mut().send_eq();
+        });
+    }
+
+    // Avvio automatico: il servizio utente e, se lo si spegne, il ripristino di VSM.
+    #[cfg(not(windows))]
+    {
+        let a = app.clone();
+        let weak = ui.as_weak();
+        ui.on_set_autostart(move |on| {
+            let mut s = a.borrow_mut();
+            s.settings.set_autostart(on);
+            let settings_path = s.path.clone();
+            if let Err(e) = os_profiles::vsm::set_autostart(on) {
+                s.error = format!("无法修改自动启动：{e:#}");
+            } else if on {
+                // Riaccendendolo, VSM torna a cedere il posto: lo si ferma e lo si disattiva.
+                os_profiles::vsm::stop_vsm(false);
+                let _ = os_profiles::vsm::disable_vsm_autostart(&settings_path, false);
+            } else {
+                let _ = os_profiles::vsm::restore_vsm_autostart(&settings_path, false);
+            }
+            s.flush();
+            if let Some(ui) = weak.upgrade() {
+                refresh(&ui, &s, true);
+            }
+        });
+    }
+
+    // Uscita completa: ferma il servizio (che chiude il nodo) e la finestra.
+    {
+        let weak = ui.as_weak();
+        ui.on_quit_all(move || {
+            #[cfg(not(windows))]
+            tray::TrayHandle::stop_service();
+            if let Some(ui) = weak.upgrade() {
+                let _ = ui.hide();
+            }
+            let _ = slint::quit_event_loop();
+        });
+    }
     Ok(ui)
+}
+
+/// Le righe della sezione "校准" come le mostra la finestra (per i clic per indice).
+#[cfg(not(windows))]
+fn eq_rows(app: &App) -> Vec<view::EqLine> {
+    let present = app
+        .listing
+        .as_ref()
+        .map(|l| l.devices.iter().filter(|e| e.present).map(|e| os_profiles::Output::new(e.name.as_str(), e.description.as_str())).collect::<Vec<_>>())
+        .unwrap_or_default();
+    view::eq_lines(&app.settings, &present, app.active_device.as_deref())
 }
 
 fn main() -> Result<()> {
     let args = Args::parse()?;
     let (settings, error) = match Settings::load(&args.settings) {
         Ok(s) => (s, String::new()),
-        Err(e) => (Settings::default(), format!("Impostazioni illeggibili, uso i default: {e:#}")),
+        Err(e) => (Settings::default(), format!("设置无法读取，使用默认值：{e:#}")),
     };
     let mut settings = settings;
     if let Some(k) = args.select {
@@ -328,6 +492,7 @@ fn main() -> Result<()> {
     refresh(&ui, &app.borrow(), true);
 
     // Stato del nodo ogni POLL.
+    // Stato del nodo ogni POLL.
     let poll = Timer::default();
     {
         let (app, weak) = (app.clone(), ui.as_weak());
@@ -338,6 +503,33 @@ fn main() -> Result<()> {
             ui.set_node_status(status.into());
             refresh(&ui, &a, false);
         });
+    }
+
+    // Icona nella barra di stato: stato del nodo, interruttore generale, uscita completa.
+    #[cfg(target_os = "linux")]
+    let tray = wire_tray(&ui, &app, &args);
+    // L'icona rilegge lo stato ogni pochi secondi, così il menu non è mai vecchio.
+    #[cfg(target_os = "linux")]
+    let tray_timer = {
+        let timer = Timer::default();
+        if let Some(t) = &tray {
+            let t = t.handle.clone();
+            timer.start(TimerMode::Repeated, Duration::from_secs(3), move || t.refresh());
+        }
+        timer
+    };
+
+    // Avvio automatico: lo stato vero è quello del servizio, non il file (l'utente può averlo
+    // cambiato con systemctl).
+    #[cfg(target_os = "linux")]
+    {
+        ui.set_autostart_here(true);
+        let enabled = os_profiles::vsm::autostart_enabled();
+        if enabled != app.borrow().settings.autostart() {
+            app.borrow_mut().settings.set_autostart(enabled);
+        }
+        ui.set_autostart(enabled);
+        ui.set_autostart_note("启动时自动接管音频；如虚拟环绕声管理器 (VSM) 在运行会先让它退出。".into());
     }
 
     if let Some(path) = args.snapshot.clone() {
@@ -368,7 +560,58 @@ fn main() -> Result<()> {
     }
 
     ui.run()?;
+    // Le variabili vanno tenute vive fino a qui: i timer si fermano alla distruzione.
+    #[cfg(target_os = "linux")]
+    {
+        drop(tray_timer);
+        drop(tray);
+    }
     Ok(())
+}
+
+/// L'icona nella barra di stato: la avvia e collega i suoi comandi alla finestra.
+///
+/// Il timer legge il canale dell'icona (che sta nel thread D-Bus) e agisce sulla finestra:
+/// mostrarla, cambiare l'interruttore, uscire. L'icona non tocca lo stato dell'app da sola.
+#[cfg(target_os = "linux")]
+fn wire_tray(ui: &AppWindow, app: &Rc<RefCell<App>>, args: &Args) -> Option<TrayKeep> {
+    let handle = Rc::new(tray::start(args.socket.clone(), args.settings.clone())?);
+    let timer = Timer::default();
+    let (weak, app_t, tray) = (ui.as_weak(), app.clone(), handle.clone());
+    timer.start(TimerMode::Repeated, Duration::from_millis(500), move || {
+        for action in tray.poll() {
+            let Some(ui) = weak.upgrade() else { return };
+            match action {
+                tray::TrayAction::Show => {
+                    use slint::ComponentHandle as _;
+                    let _ = ui.show();
+                    ui.window().request_redraw();
+                }
+                tray::TrayAction::ToggleDolby => {
+                    let mut a = app_t.borrow_mut();
+                    let on = !a.settings.dolby();
+                    a.settings.set_dolby(on);
+                    a.flush();
+                    refresh(&ui, &a, true);
+                }
+                tray::TrayAction::Quit => {
+                    tray::TrayHandle::stop_service();
+                    let _ = ui.hide();
+                    let _ = slint::quit_event_loop();
+                    return;
+                }
+            }
+        }
+    });
+    // Il timer si spegne quando muore il suo `Timer`: la finestra lo tiene vivo finché vive.
+    Some(TrayKeep { _timer: timer, handle })
+}
+
+/// Quello che la finestra tiene vivo per l'icona: il timer che legge i comandi e l'icona.
+#[cfg(target_os = "linux")]
+struct TrayKeep {
+    _timer: Timer,
+    handle: Rc<tray::TrayHandle>,
 }
 
 /// Preferenze, avviso sul DLL all'avvio e callback degli aggiornamenti.
@@ -395,7 +638,7 @@ fn wire_updates(ui: &AppWindow, up: &Rc<RefCell<Updater>>) {
     ui.on_check_updates(move || {
         if let Some(ui) = weak.upgrade() {
             ui.set_update_error(false);
-            ui.set_update_message("Cerco aggiornamenti…".into());
+            ui.set_update_message("正在检查更新…".into());
         }
         u.borrow_mut().start_check(true);
     });
@@ -410,7 +653,7 @@ fn wire_updates(ui: &AppWindow, up: &Rc<RefCell<Updater>>) {
             _ => {
                 show_dll(&ui, &u, &state, true);
                 ui.set_update_error(true);
-                ui.set_update_message(if state == os_update::dll::DllState::Mancante { "Aggiornamento bloccato: manca il DLL." } else { "Serve una conferma: il DLL installato non è una versione verificata." }.into());
+                ui.set_update_message(if state == os_update::dll::DllState::Mancante { "更新被阻止：缺少 DLL。" } else { "需要确认：已安装的 DLL 不是已验证版本。" }.into());
             }
         }
     });
@@ -443,7 +686,7 @@ fn start_apply(ui: &AppWindow, u: &mut Updater, accept_unknown_dll: bool) {
     ui.set_dll_confirm(false);
     ui.set_update_busy(true);
     ui.set_update_error(false);
-    ui.set_update_message("Avvio l'aggiornamento…".into());
+    ui.set_update_message("正在开始更新…".into());
     u.start_apply(accept_unknown_dll);
 }
 
@@ -472,7 +715,7 @@ fn handle_messages(ui: &AppWindow, up: &Rc<RefCell<Updater>>) {
                     None if manual => {
                         ui.set_update_banner(false);
                         ui.set_update_error(false);
-                        ui.set_update_message(format!("Nessun aggiornamento: {} è l'ultima versione.", r.ultima).into());
+                        ui.set_update_message(format!("没有更新：{} 已是最新版本。", r.ultima).into());
                     }
                     None => {}
                 }
@@ -482,7 +725,7 @@ fn handle_messages(ui: &AppWindow, up: &Rc<RefCell<Updater>>) {
                 eprintln!("controllo degli aggiornamenti: {e}");
                 if manual {
                     ui.set_update_error(true);
-                    ui.set_update_message(format!("Controllo non riuscito: {e}").into());
+                    ui.set_update_message(format!("检查失败：{e}").into());
                 }
             }
             Msg::Progress(line) => ui.set_update_message(update::progress_text(&line).into()),
@@ -490,7 +733,7 @@ fn handle_messages(ui: &AppWindow, up: &Rc<RefCell<Updater>>) {
                 u.busy = false;
                 ui.set_update_banner(false);
                 ui.set_update_error(false);
-                ui.set_update_message("Aggiornamento installato: riapro la finestra…".into());
+                ui.set_update_message("更新已安装：正在重新打开窗口…".into());
                 let exe = u.installed_ui();
                 Timer::single_shot(Duration::from_millis(1200), move || relaunch(&exe));
             }
@@ -502,14 +745,14 @@ fn handle_messages(ui: &AppWindow, up: &Rc<RefCell<Updater>>) {
                     3 => {
                         let st = os_update::dll::DllState::Mancante;
                         show_dll(ui, &u, &st, true);
-                        ui.set_update_message("Aggiornamento bloccato: manca il DLL.".into());
+                        ui.set_update_message("更新被阻止：缺少 DLL。".into());
                     }
                     4 => {
                         let st = u.dll_state();
                         show_dll(ui, &u, &st, true);
-                        ui.set_update_message("Serve una conferma: il DLL installato non è una versione verificata.".into());
+                        ui.set_update_message("需要确认：已安装的 DLL 不是已验证版本。".into());
                     }
-                    _ => ui.set_update_message(format!("Aggiornamento non riuscito: {error}").into()),
+                    _ => ui.set_update_message(format!("更新失败：{error}").into()),
                 }
             }
             Msg::DllPicked(Ok(None)) => {}
@@ -521,11 +764,11 @@ fn handle_messages(ui: &AppWindow, up: &Rc<RefCell<Updater>>) {
                     os_update::dll::DllState::Verificato { versione, .. } => format!("{versione}, verificato"),
                     _ => "versione non verificata".into(),
                 };
-                ui.set_update_message(format!("DLL copiato in {} ({what}). Se il servizio è attivo: systemctl --user restart open-surround", u.paths.dll().display()).into());
+                ui.set_update_message(format!("DLL 已复制到 {}（{what}）。如果服务正在运行：systemctl --user restart open-surround", u.paths.dll().display()).into());
             }
             Msg::DllPicked(Err(e)) => {
                 ui.set_update_error(true);
-                ui.set_update_message(format!("DLL non copiato: {e}").into());
+                ui.set_update_message(format!("DLL 未复制：{e}").into());
             }
         }
     }
@@ -580,7 +823,7 @@ mod clic {
         one(ui, label).invoke_accessible_default_action();
     }
 
-    const PRESETS: [&str; 4] = ["Dettagliato", "Equilibrato", "Caldo", "Non attivo"];
+    const PRESETS: [&str; 4] = ["细节", "均衡", "温暖", "关闭"];
 
     fn selected_presets(ui: &AppWindow) -> Vec<&'static str> {
         PRESETS.into_iter().filter(|p| checked(ui, p)).collect()
@@ -597,56 +840,56 @@ mod clic {
 
         // Film (default Non attivo): Caldo, poi Dettagliato → un solo preset acceso.
         select(Kind::Film);
-        assert_eq!(selected_presets(&ui), ["Non attivo"]);
-        click(&ui, "Caldo");
-        assert_eq!(selected_presets(&ui), ["Caldo"]);
-        click(&ui, "Dettagliato");
-        assert_eq!(selected_presets(&ui), ["Dettagliato"]);
+        assert_eq!(selected_presets(&ui), ["关闭"]);
+        click(&ui, "温暖");
+        assert_eq!(selected_presets(&ui), ["温暖"]);
+        click(&ui, "细节");
+        assert_eq!(selected_presets(&ui), ["细节"]);
         // Musica (default Equilibrato), poi di nuovo Film: ognuno con il suo preset.
         select(Kind::Music);
-        assert_eq!(selected_presets(&ui), ["Equilibrato"]);
+        assert_eq!(selected_presets(&ui), ["均衡"]);
         select(Kind::Film);
-        assert_eq!(selected_presets(&ui), ["Dettagliato"]);
+        assert_eq!(selected_presets(&ui), ["细节"]);
         assert_eq!(app.borrow().settings.active(), Profile::Film { ieq: Ieq::Detailed });
 
         // Gaming: Modalità performance accesa → nessun preset; spenta → i preset, uno solo.
         select(Kind::Gaming);
-        assert!(checked(&ui, "Modalità performance"));
+        assert!(checked(&ui, "性能模式"));
         assert_eq!(selected_presets(&ui), Vec::<&str>::new());
-        click(&ui, "Modalità performance");
+        click(&ui, "性能模式");
         assert!(!app.borrow().settings.performance());
-        click(&ui, "Caldo");
-        assert_eq!(selected_presets(&ui), ["Caldo"]);
-        click(&ui, "Modalità performance");
-        assert!(checked(&ui, "Modalità performance") && app.borrow().settings.performance());
+        click(&ui, "温暖");
+        assert_eq!(selected_presets(&ui), ["温暖"]);
+        click(&ui, "性能模式");
+        assert!(checked(&ui, "性能模式") && app.borrow().settings.performance());
 
         // Person. 1: virtualizzatore spento e slider dei 32 Hz a −145; Person. 2 ha i suoi
         // valori (default), e tornando a Person. 1 si ritrovano quelli di prima.
         select(Kind::Custom1);
-        click(&ui, "Virtualizzatore surround");
-        assert!(!checked(&ui, "Virtualizzatore surround"));
+        click(&ui, "环绕虚拟器");
+        assert!(!checked(&ui, "环绕虚拟器"));
         one(&ui, "32 Hz").set_accessible_value("-145");
         assert_eq!(app.borrow().settings.custom().unwrap().geq[0], -145);
         select(Kind::Custom2);
-        assert!(checked(&ui, "Virtualizzatore surround"), "Person. 2: virtualizzatore del suo profilo");
+        assert!(checked(&ui, "环绕虚拟器"), "Person. 2: virtualizzatore del suo profilo");
         assert_eq!(one(&ui, "32 Hz").accessible_value().unwrap().parse::<f32>().unwrap(), 0.0, "Person. 2: slider del suo profilo");
         select(Kind::Custom1);
-        assert!(!checked(&ui, "Virtualizzatore surround"));
+        assert!(!checked(&ui, "环绕虚拟器"));
         assert_eq!(one(&ui, "32 Hz").accessible_value().unwrap().parse::<f32>().unwrap(), -145.0);
         // "Predefinito" riporta anche lo slider a 0.
         ui.invoke_reset();
-        assert!(checked(&ui, "Virtualizzatore surround"));
+        assert!(checked(&ui, "环绕虚拟器"));
         assert_eq!(one(&ui, "32 Hz").accessible_value().unwrap().parse::<f32>().unwrap(), 0.0);
 
         // Interruttore generale: spento e riacceso, i profili non cambiano.
-        assert!(checked(&ui, "Elaborazione Dolby"));
-        click(&ui, "Elaborazione Dolby");
-        assert!(!checked(&ui, "Elaborazione Dolby") && !app.borrow().settings.dolby());
+        assert!(checked(&ui, "Dolby 处理"));
+        click(&ui, "Dolby 处理");
+        assert!(!checked(&ui, "Dolby 处理") && !app.borrow().settings.dolby());
         assert!(!Settings::load(&dir.join("settings.json")).unwrap().dolby());
         select(Kind::Film);
-        assert!(!checked(&ui, "Elaborazione Dolby"), "l'interruttore non dipende dal profilo");
-        assert_eq!(selected_presets(&ui), ["Dettagliato"]);
-        click(&ui, "Elaborazione Dolby");
+        assert!(!checked(&ui, "Dolby 处理"), "l'interruttore non dipende dal profilo");
+        assert_eq!(selected_presets(&ui), ["细节"]);
+        click(&ui, "Dolby 处理");
         assert!(app.borrow().settings.dolby());
 
         // Tutto è finito nel file, che il nodo legge al riavvio.
@@ -676,11 +919,11 @@ mod clic {
         ui.show().unwrap();
         assert!(ui.get_outputs_copies());
         assert_eq!(ui.get_outputs_main(), "Principale: Cuffie");
-        assert_eq!(ui.get_outputs_summary(), "Solo il principale");
+        assert_eq!(ui.get_outputs_summary(), "仅主输出");
         click(&ui, "Uscita: Solo il principale");
         assert_eq!(ui.get_page(), 1);
         assert_eq!(ElementHandle::find_by_accessible_label(&ui, "Cuffie").count(), 0, "il principale non si spunta");
-        assert_eq!(ElementHandle::find_by_accessible_label(&ui, "Sincronia fra i dispositivi").count(), 0, "niente sincronia su Windows");
+        assert_eq!(ElementHandle::find_by_accessible_label(&ui, "设备间同步").count(), 0, "niente sincronia su Windows");
         click(&ui, "Uscita ottica");
         assert!(checked(&ui, "Uscita ottica") && !checked(&ui, "Monitor 2"));
         assert_eq!(ui.get_outputs_summary(), "+ Uscita ottica");
@@ -692,7 +935,7 @@ mod clic {
         assert_eq!(ui.get_outputs_summary(), "+ 2 dispositivi");
         click(&ui, "Uscita ottica");
         click(&ui, "Monitor 2");
-        assert_eq!(ui.get_outputs_summary(), "Solo il principale");
+        assert_eq!(ui.get_outputs_summary(), "仅主输出");
         assert!(ui.get_node_ok(), "senza copie va tutto bene");
         let _ = std::fs::remove_dir_all(&dir);
     }
@@ -710,8 +953,8 @@ mod clic {
         app.borrow_mut().listing = Some(Listing::new(&Choice::default(), &[hdmi.clone(), spdif.clone()]));
         let ui = build(&app).unwrap();
         ui.show().unwrap();
-        assert_eq!(ui.get_outputs_summary(), "Automatica");
-        click(&ui, "Uscita: Automatica");
+        assert_eq!(ui.get_outputs_summary(), "自动");
+        click(&ui, "输出: 自动");
         assert_eq!(ui.get_page(), 1, "la voce Uscita apre la sua pagina");
 
         // Una casella: quel dispositivo, salvato; la voce a sinistra lo dice.
@@ -724,9 +967,9 @@ mod clic {
         click(&ui, "S/PDIF");
         assert!(checked(&ui, "Monitor") && checked(&ui, "S/PDIF"));
         assert!(ui.get_outputs_combined());
-        assert_eq!(ui.get_outputs_summary(), "2 dispositivi insieme");
-        assert!(checked(&ui, "Sincronia fra i dispositivi"));
-        click(&ui, "Sincronia fra i dispositivi");
+        assert_eq!(ui.get_outputs_summary(), "2 个设备同时输出");
+        assert!(checked(&ui, "设备间同步"));
+        click(&ui, "设备间同步");
         assert!(!app.borrow().settings.outputs().sync());
         let saved = Settings::load(&dir.join("settings.json")).unwrap();
         assert_eq!(saved.outputs().devices().len(), 2);

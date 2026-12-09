@@ -24,6 +24,9 @@ slint = { version = "1.18", default-features = false, features = ["std", "compat
 os-update = { path = "../os-update" }
 # Scelta del DLL con il portale XDG (file chooser di GNOME/KDE, anche in Flatpak), senza GTK.
 rfd = { version = "0.18", default-features = false, features = ["xdg-portal"] }
+# Icona nella barra di stato (StatusNotifierItem su D-Bus: KDE e GNOME con l'estensione la
+# mostrano), per lo stato del nodo e l'uscita completa.
+ksni = { version = "0.3", default-features = false, features = ["async-io", "blocking"] }
 
 [dev-dependencies]
 # Backend di prova di Slint: clic e valori sugli elementi per etichetta accessibile, senza

@@ -16,6 +16,17 @@ export struct OutputRow {
     note: string, // "non connesso" per un dispositivo scelto e assente
 }
 
+// Una riga della sezione "校准" (EQ per dispositivo).
+export struct EqRow {
+    name: string,
+    description: string,
+    // Il dispositivo su cui suona l'uscita adesso.
+    active: bool,
+    enabled: bool,
+    file: string, // nome del file, o "未选择"
+    note: string, // stato: filtri, guadagno, errori
+}
+
 component ProfileButton inherits Rectangle {
     in property <string> text;
     // Per l'accessibilità (e i test), se diversa dal testo.
@@ -101,7 +112,7 @@ export component AppWindow inherits Window {
     in property <bool> node-ok;
     in property <string> error;
 
-    // Pagina a destra: 0 i controlli del profilo attivo, 1 la sezione "Uscita".
+    // Pagina a destra: 0 i controlli del profilo attivo, 1 la sezione "Uscita", 2 "校准".
     in-out property <int> page;
     // Uscita (doc 12.18): dispositivi presenti e scelti, sincronia (vale con due o più).
     in property <[OutputRow]> outputs;
@@ -115,6 +126,23 @@ export component AppWindow inherits Window {
     in property <string> outputs-main;
     callback set-output(int, bool);
     callback set-outputs-sync(bool);
+
+    // 校准: la curva Equalizer APO di ogni dispositivo.
+    in property <[EqRow]> eqs;
+    in property <string> eq-summary;
+    in property <string> eq-note;
+    in property <bool> eq-here; // solo Linux: la calibrazione è nel nodo
+    callback set-eq-enabled(int, bool);
+    callback pick-eq-file(int);
+    callback clear-eq-file(int);
+
+    // Avvio automatico all'accesso (servizio utente).
+    in-out property <bool> autostart: true;
+    in property <bool> autostart-here;
+    in property <string> autostart-note;
+    callback set-autostart(bool);
+    // Chiude tutto: finestra e servizio.
+    callback quit-all;
 
     // Aggiornamenti (doc 12.15, "Aggiornamenti")
     in property <string> version-text;
@@ -160,15 +188,15 @@ export component AppWindow inherits Window {
             background: Palette.alternate-background;
             VerticalLayout {
                 padding: 12px;
-                spacing: 4px;
+                spacing: 2px;
                 Switch {
-                    text: "Elaborazione Dolby";
+                    text: "Dolby 处理";
                     checked <=> root.dolby;
                     toggled => { root.set-dolby(root.dolby); }
                 }
-                Rectangle { height: 8px; }
+                Rectangle { height: 6px; }
                 Text {
-                    text: "Profili";
+                    text: "配置文件";
                     font-size: 12px;
                     color: Palette.foreground;
                     opacity: 0.7;
@@ -183,16 +211,22 @@ export component AppWindow inherits Window {
                 }
                 Rectangle { }
                 Text {
-                    text: "Uscita";
+                    text: "输出";
                     font-size: 12px;
                     color: Palette.foreground;
                     opacity: 0.7;
                 }
                 ProfileButton {
                     text: root.outputs-summary;
-                    label: "Uscita: " + root.outputs-summary;
+                    label: "输出: " + root.outputs-summary;
                     selected: root.page == 1;
                     clicked => { root.page = 1; }
+                }
+                if root.eq-here: ProfileButton {
+                    text: root.eq-summary;
+                    label: "校准: " + root.eq-summary;
+                    selected: root.page == 2;
+                    clicked => { root.page = 2; }
                 }
             }
         }
@@ -209,7 +243,7 @@ export component AppWindow inherits Window {
                 border-color: Palette.accent-background;
                 background: Palette.alternate-background;
                 accessible-role: groupbox;
-                accessible-label: "Aggiornamento disponibile";
+                accessible-label: "有可用更新";
                 vertical-stretch: 0;
                 VerticalLayout {
                     alignment: start;
@@ -225,12 +259,12 @@ export component AppWindow inherits Window {
                             horizontal-stretch: 1;
                         }
                         if root.update-action == 1: Button {
-                            text: "Aggiorna";
+                            text: "更新";
                             enabled: !root.update-busy && root.dll-level != 2;
                             clicked => { root.apply-update(); }
                         }
                         if root.update-action == 2: Button {
-                            text: "Apri la pagina della release";
+                            text: "打开发布页面";
                             clicked => { root.open-release(); }
                         }
                     }
@@ -255,7 +289,7 @@ export component AppWindow inherits Window {
                 border-width: 1px;
                 border-color: root.dll-level == 2 ? #c0392b : #d68910;
                 accessible-role: groupbox;
-                accessible-label: "Avviso sul DLL";
+                accessible-label: "DLL 提示";
                 vertical-stretch: 0;
                 HorizontalLayout {
                     padding: 10px;
@@ -271,12 +305,12 @@ export component AppWindow inherits Window {
                         spacing: 4px;
                         alignment: center;
                         Button {
-                            text: "Scegli il DLL…";
+                            text: "选择 DLL…";
                             enabled: !root.update-busy;
                             clicked => { root.pick-dll(); }
                         }
                         if root.dll-confirm: Button {
-                            text: "Aggiorna comunque";
+                            text: "仍然更新";
                             enabled: !root.update-busy;
                             clicked => { root.confirm-update(); }
                         }
@@ -296,24 +330,24 @@ export component AppWindow inherits Window {
                     }
                     Rectangle { }
                     if root.active != 3: Button {
-                        text: "Predefinito";
+                        text: "恢复默认";
                         clicked => { root.reset(); }
                     }
                 }
 
                 if root.active == 0: Switch {
-                    text: "Modalità performance";
+                    text: "性能模式";
                     checked <=> root.performance;
                     toggled => { root.set-performance(root.performance); }
                 }
 
                 if root.active <= 2: GroupBox {
-                    title: "Equalizzatore intelligente";
+                    title: "智能均衡器";
                     enabled: root.has-ieq;
                     vertical-stretch: 0;
                     HorizontalLayout {
                         spacing: 8px;
-                        for name[i] in ["Dettagliato", "Equilibrato", "Caldo", "Non attivo"]: PresetButton {
+                        for name[i] in ["细节", "均衡", "温暖", "关闭"]: PresetButton {
                             text: name;
                             selected: root.has-ieq && i == root.ieq;
                             active: root.has-ieq;
@@ -323,26 +357,26 @@ export component AppWindow inherits Window {
                 }
 
                 if root.active == 3: Text {
-                    text: "Il profilo Voce non ha impostazioni.";
+                    text: "语音配置文件没有可调选项。";
                     opacity: 0.7;
                 }
 
                 if root.custom: HorizontalLayout {
                     spacing: 24px;
                     Switch {
-                        text: "Virtualizzatore surround";
+                        text: "环绕虚拟器";
                         checked <=> root.virtualizer;
                         toggled => { root.set-virtualizer(root.virtualizer); }
                     }
                     Switch {
-                        text: "Livellatore del volume";
+                        text: "音量均衡";
                         checked <=> root.leveler;
                         toggled => { root.set-leveler(root.leveler); }
                     }
                 }
 
                 if root.custom: GroupBox {
-                    title: "Equalizzatore grafico (±12 dB)";
+                    title: "图形均衡器（±12 dB）";
                     vertical-stretch: 1;
                     HorizontalLayout {
                         spacing: 4px;
@@ -378,14 +412,14 @@ export component AppWindow inherits Window {
                 spacing: 14px;
                 vertical-stretch: 1;
                 Text {
-                    text: "Uscita";
+                    text: "输出";
                     font-size: 22px;
                     font-weight: 600;
                 }
                 Text {
                     text: root.outputs-copies
-                        ? "Dolby Access elabora l'audio sull'uscita predefinita di Windows, che suona sempre. I dispositivi spuntati ricevono una copia di quell'audio, già con Dolby: tieni spento l'audio spaziale su di loro. La copia arriva qualche decina di ms dopo, e include anche i suoni di sistema."
-                        : "I dispositivi su cui suona open-surround. Nessuno spuntato: decide il sistema. Uno: sempre quello. Due o più: tutti insieme, con Dolby su ognuno.";
+                        ? "Dolby Access 在 Windows 默认输出上处理音频，那个设备始终出声。勾选的设备会收到一份该音频的副本（已含 Dolby）：请关闭它们上面的空间音频。副本会晚几十毫秒，并包含系统提示音。"
+                        : "open-surround 输出到哪些设备。都不勾选：由系统决定。勾一个：始终是它。勾两个以上：全部同时输出，每个都带 Dolby。";
                     font-size: 12px;
                     wrap: word-wrap;
                     opacity: 0.8;
@@ -397,7 +431,7 @@ export component AppWindow inherits Window {
                     wrap: word-wrap;
                 }
                 GroupBox {
-                    title: root.outputs-copies ? "Copia anche su" : "Dispositivi";
+                    title: root.outputs-copies ? "同时复制到" : "设备";
                     vertical-stretch: 1;
                     // Con molti dispositivi l'elenco scorre.
                     if root.outputs.length > 0: ListView {
@@ -419,26 +453,88 @@ export component AppWindow inherits Window {
                         }
                     }
                     if root.outputs.length == 0: Text {
-                        text: "Nessun dispositivo da mostrare.";
+                        text: "没有可显示的设备。";
                         font-size: 12px;
                         opacity: 0.7;
                         vertical-alignment: top;
                     }
                 }
                 if !root.outputs-copies: Switch {
-                    text: "Sincronia fra i dispositivi";
+                    text: "设备间同步";
                     enabled: root.outputs-combined;
                     checked <=> root.outputs-sync;
                     toggled => { root.set-outputs-sync(root.outputs-sync); }
                 }
                 if !root.outputs-copies: Text {
-                    text: "Con due o più dispositivi. Accesa, i più veloci aspettano il più lento (il Bluetooth): l'audio resta a tempo con i video. Spenta, ognuno ha il suo ritardo: meglio per i giochi sulle cuffie con il filo.";
+                    text: "两个以上设备时生效。开启时较快的设备等待最慢的（通常是蓝牙），音画保持同步。关闭时各设备用自己的延迟，更适合有线耳机的游戏。";
                     font-size: 12px;
                     wrap: word-wrap;
                     opacity: 0.7;
                 }
                 if root.outputs-note != "": Text {
                     text: root.outputs-note;
+                    font-size: 12px;
+                    wrap: word-wrap;
+                    color: #d68910;
+                }
+            }
+
+            // 校准: la curva Equalizer APO del dispositivo su cui suona l'uscita.
+            if root.page == 2: VerticalLayout {
+                spacing: 14px;
+                vertical-stretch: 1;
+                Text {
+                    text: "校准";
+                    font-size: 22px;
+                    font-weight: 600;
+                }
+                Text {
+                    text: "按设备应用的输出 EQ。曲线用 Equalizer APO 的参数格式（Preamp、PK、LSC、HSC），应用在 Dolby 处理和音量之后。增益按响应峰值归一化，所以 EQ 不会增加削波风险。";
+                    font-size: 12px;
+                    wrap: word-wrap;
+                    opacity: 0.8;
+                }
+                GroupBox {
+                    title: "设备";
+                    vertical-stretch: 1;
+                    if root.eqs.length > 0: ListView {
+                        for row[i] in root.eqs: VerticalLayout {
+                            padding-bottom: 8px;
+                            spacing: 4px;
+                            HorizontalLayout {
+                                spacing: 10px;
+                                CheckBox {
+                                    text: (row.active ? "▶ " : "") + row.description;
+                                    checked: row.enabled;
+                                    toggled => { root.set-eq-enabled(i, self.checked); }
+                                }
+                                Rectangle { }
+                                Button {
+                                    text: row.file == "未选择" ? "选择曲线…" : "更换…";
+                                    clicked => { root.pick-eq-file(i); }
+                                }
+                                if row.file != "未选择": Button {
+                                    text: "清除";
+                                    clicked => { root.clear-eq-file(i); }
+                                }
+                            }
+                            Text {
+                                text: row.file + (row.note == "" ? "" : "  ·  " + row.note);
+                                font-size: 11px;
+                                opacity: 0.65;
+                                wrap: word-wrap;
+                            }
+                        }
+                    }
+                    if root.eqs.length == 0: Text {
+                        text: "没有输出设备。";
+                        font-size: 12px;
+                        opacity: 0.7;
+                        vertical-alignment: top;
+                    }
+                }
+                if root.eq-note != "": Text {
+                    text: root.eq-note;
                     font-size: 12px;
                     wrap: word-wrap;
                     color: #d68910;
@@ -469,7 +565,7 @@ export component AppWindow inherits Window {
                 wrap: word-wrap;
             }
 
-            // Versione e aggiornamenti
+            // Versione, aggiornamenti e uscita completa su una riga sola.
             HorizontalLayout {
                 spacing: 12px;
                 Text {
@@ -478,16 +574,20 @@ export component AppWindow inherits Window {
                     opacity: 0.7;
                     vertical-alignment: center;
                 }
-                Rectangle { }
                 if root.updates-here: CheckBox {
-                    text: "Controlla all'avvio";
+                    text: "启动时检查更新";
                     checked <=> root.auto-check;
                     toggled => { root.set-auto-check(root.auto-check); }
                 }
                 if root.updates-here: Button {
-                    text: "Cerca aggiornamenti";
+                    text: "检查更新";
                     enabled: !root.update-busy;
                     clicked => { root.check-updates(); }
+                }
+                Rectangle { }
+                Button {
+                    text: "完全退出";
+                    clicked => { root.quit-all(); }
                 }
             }
             if root.update-message != "": Text {
@@ -495,6 +595,22 @@ export component AppWindow inherits Window {
                 font-size: 12px;
                 color: root.update-error ? #c0392b : Palette.foreground;
                 wrap: word-wrap;
+            }
+
+            // Avvio automatico, con la spiegazione sotto.
+            if root.autostart-here: VerticalLayout {
+                spacing: 2px;
+                CheckBox {
+                    text: "开机自动启动";
+                    checked <=> root.autostart;
+                    toggled => { root.set-autostart(root.autostart); }
+                }
+                if root.autostart-note != "": Text {
+                    text: root.autostart-note;
+                    font-size: 11px;
+                    opacity: 0.65;
+                    wrap: word-wrap;
+                }
             }
         }
     }

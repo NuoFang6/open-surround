@@ -6,10 +6,10 @@ use os_mirror::plan::{Device, State};
 use os_mirror::status::Status;
 use os_profiles::model::{Ieq, GEQ_SLIDERS_HZ};
 use os_profiles::outputs::{Choice, Listing, Output, Routing};
-use os_profiles::settings::Kind;
+use os_profiles::settings::{Kind, Settings};
 
 /// Nomi dei profili come nell'app, nell'ordine di [`Kind::ALL`].
-pub const PROFILE_NAMES: [&str; 7] = ["Gaming", "Film", "Musica", "Voce", "Personalizzato 1", "Personalizzato 2", "Personalizzato 3"];
+pub const PROFILE_NAMES: [&str; 7] = ["游戏", "电影", "音乐", "语音", "自定义 1", "自定义 2", "自定义 3"];
 
 /// Preset IEQ nell'ordine in cui l'app li mostra (indice dei pulsanti).
 pub const IEQ_ORDER: [Ieq; 4] = [Ieq::Detailed, Ieq::Balanced, Ieq::Warm, Ieq::Off];
@@ -46,7 +46,7 @@ pub struct OutputLine {
     pub name: String,
     pub description: String,
     pub chosen: bool,
-    /// Su Linux "non connesso" per un dispositivo scelto che il nodo non vede, vuota se il nodo
+    /// Su Linux "未连接" per un dispositivo scelto che il nodo non vede, vuota se il nodo
     /// non ha risposto (non si sa); su Windows lo stato della copia ([`copy_lines`]).
     pub note: String,
 }
@@ -61,7 +61,7 @@ pub fn output_lines(saved: &Choice, listing: Option<&Listing>) -> Vec<OutputLine
     Listing::new(saved, &present)
         .devices
         .into_iter()
-        .map(|e| OutputLine { note: if !e.present && listing.is_some() { "non connesso".into() } else { String::new() }, name: e.name, description: e.description, chosen: e.chosen })
+        .map(|e| OutputLine { note: if !e.present && listing.is_some() { "未连接".into() } else { String::new() }, name: e.name, description: e.description, chosen: e.chosen })
         .collect()
 }
 
@@ -87,17 +87,17 @@ pub fn copy_lines(saved: &Choice, present: &[Device], main_id: Option<&str>, sta
         l.note = if !l.chosen {
             String::new()
         } else if Some(l.name.as_str()) == main_id {
-            "è l'uscita predefinita: suona già".into()
+            "是默认输出：已在播放".into()
         } else if !is_present {
-            "non connesso".into()
+            "未连接".into()
         } else {
             match status.and_then(|s| s.devices.iter().find(|d| d.id == l.name)) {
                 Some(d) => match d.state {
-                    State::Active => "copia attiva".into(),
-                    State::Retrying if d.message.is_empty() => "in errore, riprovo".into(),
-                    State::Retrying => format!("in errore, riprovo ({})", d.message),
-                    State::Absent => "non connesso".into(),
-                    State::Main => "è l'uscita predefinita: suona già".into(),
+                    State::Active => "副本活跃".into(),
+                    State::Retrying if d.message.is_empty() => "出错，正在重试".into(),
+                    State::Retrying => format!("出错，正在重试（{}）", d.message),
+                    State::Absent => "未连接".into(),
+                    State::Main => "是默认输出：已在播放".into(),
                 },
                 None => String::new(),
             }
@@ -111,9 +111,9 @@ pub fn copy_lines(saved: &Choice, present: &[Device], main_id: Option<&str>, sta
 #[cfg_attr(not(windows), allow(dead_code))]
 pub fn copies_summary(saved: &Choice) -> String {
     match saved.devices() {
-        [] => "Solo il principale".to_string(),
+        [] => "仅主输出".to_string(),
         [one] => format!("+ {}", one.description),
-        many => format!("+ {} dispositivi", many.len()),
+        many => format!("+ {} 个设备", many.len()),
     }
 }
 
@@ -151,9 +151,81 @@ pub fn copies_status(saved: &Choice, status: Option<&Status>, now_unix: u64, pro
 #[cfg_attr(windows, allow(dead_code))]
 pub fn outputs_summary(saved: &Choice) -> String {
     match saved.routing() {
-        Routing::Auto => "Automatica".to_string(),
+        Routing::Auto => "自动".to_string(),
         Routing::Single(d) => d.description.clone(),
-        Routing::Combined { devices, .. } => format!("{} dispositivi insieme", devices.len()),
+        Routing::Combined { devices, .. } => format!("{} 个设备同时输出", devices.len()),
+    }
+}
+
+/// Una riga della sezione "校准".
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct EqLine {
+    pub name: String,
+    pub description: String,
+    /// È il dispositivo su cui suona l'uscita adesso.
+    pub active: bool,
+    pub enabled: bool,
+    /// Nome del file della curva, o "未选择".
+    pub file: String,
+    /// Stato della curva (filtri, guadagno) o l'errore.
+    pub note: String,
+}
+
+/// Il nome del file di una curva, per mostrarlo.
+pub fn file_name(path: &str) -> String {
+    if path.is_empty() {
+        return "未选择".to_string();
+    }
+    std::path::Path::new(path).file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_else(|| path.to_string())
+}
+
+fn same_device(a: &str, b: &str) -> bool {
+    os_profiles::outputs::device_key(a) == os_profiles::outputs::device_key(b)
+}
+
+/// Le righe della sezione "校准": i dispositivi presenti (quelli del nodo, più quelli della
+/// scelta salvata se assenti), con la curva scelta per ognuno e lo stato della curva di quello
+/// attivo.
+pub fn eq_lines(settings: &Settings, present: &[Output], active_device: Option<&str>) -> Vec<EqLine> {
+    let mut devices = present.to_vec();
+    for d in settings.outputs().devices() {
+        if !devices.iter().any(|p| same_device(&p.name, &d.name)) {
+            devices.push(d.clone());
+        }
+    }
+    devices.sort_by(|a, b| a.description.to_lowercase().cmp(&b.description.to_lowercase()).then(a.name.cmp(&b.name)));
+    devices
+        .into_iter()
+        .map(|d| {
+            let eq = settings.eq_for(&d.name);
+            let active = active_device.is_some_and(|a| same_device(a, &d.name));
+            // Lo stato si calcola solo per il dispositivo attivo: è l'unica curva che il nodo sta
+            // applicando adesso, e leggerla costa un file.
+            let note = if active && eq.enabled && !eq.path.is_empty() {
+                match os_profiles::OutputEqCurve::load(std::path::Path::new(&eq.path)) {
+                    Ok(c) => format!("{} 段 · 增益 {:+.2} dB", c.filters.len(), c.gain_db),
+                    Err(e) => format!("曲线无法读取：{e:#}"),
+                }
+            } else {
+                String::new()
+            };
+            EqLine { name: d.name, description: d.description, active, enabled: eq.enabled, file: file_name(&eq.path), note }
+        })
+        .collect()
+}
+
+/// La voce "校准" nella colonna dei profili.
+///
+/// Mostra la curva scelta per il dispositivo che suona adesso: il nome del file se c'è, altrimenti
+/// "关闭". Non il nome del dispositivo: la voce sta sotto "输出", che lo dice già, e un nome
+/// grezzo (`bluez_output.…`) non entrerebbe nella colonna.
+pub fn eq_summary(settings: &Settings, active_device: Option<&str>) -> String {
+    let Some(d) = active_device else { return "关闭".to_string() };
+    let eq = settings.eq_for(d);
+    if eq.enabled && !eq.path.is_empty() {
+        file_name(&eq.path)
+    } else {
+        "关闭".to_string()
     }
 }
 
@@ -188,6 +260,34 @@ mod tests {
     use super::*;
 
     #[test]
+    fn righe_della_calibrazione() {
+        let buds = Output::new("bluez_output.AA_BB_CC_DD_EE_FF.1", "Auricolari");
+        let hdmi = Output::new("alsa_output.pci-0000_01_00.1.hdmi-stereo", "Monitor");
+        let mut s = Settings::default();
+        // Nessuna curva: spenta, "未选择".
+        let lines = eq_lines(&s, &[hdmi.clone()], None);
+        assert_eq!(lines.len(), 1);
+        assert!(!lines[0].enabled && lines[0].file == "未选择" && !lines[0].active);
+        // La chiave è il dispositivo: il suffisso del Bluetooth non conta.
+        s.set_eq("bluez_output.AA_BB_CC_DD_EE_FF.1", true, "/tmp/curve.txt");
+        s.outputs_mut().set_devices(vec![buds.clone()]).unwrap();
+        let lines = eq_lines(&s, &[hdmi.clone()], Some("bluez_output.AA_BB_CC_DD_EE_FF.2"));
+        let buds_line = lines.iter().find(|l| l.name == buds.name).unwrap();
+        assert!(buds_line.enabled && buds_line.active, "{buds_line:?}");
+        assert_eq!(buds_line.file, "curve.txt");
+        // Lo stato si legge solo per il dispositivo attivo e solo se il file c'è: qui non c'è.
+        assert!(buds_line.note.contains("无法读取"), "{}", buds_line.note);
+        // Un dispositivo della scelta assente dal grafo compare lo stesso.
+        assert!(lines.iter().any(|l| l.name == hdmi.name));
+        // Riepilogo.
+        assert!(eq_summary(&s, Some("bluez_output.AA_BB_CC_DD_EE_FF.2")).contains("curve.txt"));
+        assert_eq!(eq_summary(&s, None), "关闭");
+        s.set_eq("bluez_output.AA_BB_CC_DD_EE_FF.1", false, "/tmp/curve.txt");
+        assert!(eq_summary(&s, Some(buds.name.as_str())).ends_with("关闭"));
+        assert_eq!(file_name(""), "未选择");
+    }
+
+    #[test]
     fn indici() {
         for (i, k) in Kind::ALL.into_iter().enumerate() {
             assert_eq!(kind_at(kind_index(k)), Some(k));
@@ -211,14 +311,14 @@ mod tests {
         let buds = Output::new("bluez_output.AA_BB_CC_DD_EE_FF.1", "Auricolari");
         let spdif = Output::new("alsa_output.pci-0000_00_1f.3.iec958-stereo", "S/PDIF");
         let saved = Choice::new(vec![hdmi.clone(), buds.clone()], true).unwrap();
-        assert_eq!(outputs_summary(&Choice::default()), "Automatica");
+        assert_eq!(outputs_summary(&Choice::default()), "自动");
         assert_eq!(outputs_summary(&Choice::new(vec![buds.clone()], true).unwrap()), "Auricolari");
-        assert_eq!(outputs_summary(&saved), "2 dispositivi insieme");
-        // Il nodo vede il monitor e l'S/PDIF, non gli auricolari: restano, "non connesso".
+        assert_eq!(outputs_summary(&saved), "2 个设备同时输出");
+        // Il nodo vede il monitor e l'S/PDIF, non gli auricolari: restano, "未连接".
         let node = Listing::new(&Choice::default(), &[hdmi.clone(), spdif.clone()]);
         let lines = output_lines(&saved, Some(&node));
         let show: Vec<(&str, bool, &str)> = lines.iter().map(|l| (l.description.as_str(), l.chosen, l.note.as_str())).collect();
-        assert_eq!(show, [("Auricolari", true, "non connesso"), ("Monitor", true, ""), ("S/PDIF", false, "")]);
+        assert_eq!(show, [("Auricolari", true, "未连接"), ("Monitor", true, ""), ("S/PDIF", false, "")]);
         // Senza risposta del nodo: solo i dispositivi scelti, senza dire se ci sono.
         let lines = output_lines(&saved, None);
         let show: Vec<(&str, &str)> = lines.iter().map(|l| (l.description.as_str(), l.note.as_str())).collect();
@@ -235,15 +335,15 @@ mod tests {
         let present = [cuffie.clone(), ottica.clone(), monitor.clone()];
         let buds = Output::new(id("d"), "Auricolari");
         let saved = Choice::new(vec![Output::new(&ottica.id, "Uscita ottica"), buds.clone()], true).unwrap();
-        assert_eq!(copies_summary(&Choice::default()), "Solo il principale");
+        assert_eq!(copies_summary(&Choice::default()), "仅主输出");
         assert_eq!(copies_summary(&Choice::new(vec![buds.clone()], true).unwrap()), "+ Auricolari");
-        assert_eq!(copies_summary(&saved), "+ 2 dispositivi");
+        assert_eq!(copies_summary(&saved), "+ 2 个设备");
 
-        // Senza stato del processo: niente note sui presenti, l'assente "non connesso", il
+        // Senza stato del processo: niente note sui presenti, l'assente "未连接", il
         // principale (non scelto) non c'è.
         let lines = copy_lines(&saved, &present, Some(&cuffie.id), None);
         let show: Vec<(&str, bool, &str)> = lines.iter().map(|l| (l.description.as_str(), l.chosen, l.note.as_str())).collect();
-        assert_eq!(show, [("Auricolari", true, "non connesso"), ("Monitor 2", false, ""), ("Uscita ottica", true, "")]);
+        assert_eq!(show, [("Auricolari", true, "未连接"), ("Monitor 2", false, ""), ("Uscita ottica", true, "")]);
 
         // Con lo stato: copia attiva, poi in errore.
         let mut st = Status {
@@ -254,12 +354,12 @@ mod tests {
             error: String::new(),
         };
         let lines = copy_lines(&saved, &present, Some(&cuffie.id), Some(&st));
-        assert_eq!(lines[2].note, "copia attiva");
+        assert_eq!(lines[2].note, "副本活跃");
         assert_eq!(copies_status(&saved, Some(&st), 101, ""), (true, "1 copia attiva · principale: Cuffie".to_string()));
         st.devices[0].state = State::Retrying;
         st.devices[0].message = "il dispositivo non è più disponibile".into();
         let lines = copy_lines(&saved, &present, Some(&cuffie.id), Some(&st));
-        assert_eq!(lines[2].note, "in errore, riprovo (il dispositivo non è più disponibile)");
+        assert_eq!(lines[2].note, "出错，正在重试（il dispositivo non è più disponibile）");
         assert!(!copies_status(&saved, Some(&st), 101, "").0);
         // Stato vecchio: il processo non c'è.
         assert_eq!(copies_status(&saved, Some(&st), 200, ""), (false, "Il processo delle copie non è in esecuzione".to_string()));
@@ -271,7 +371,7 @@ mod tests {
         // L'uscita ottica diventa il principale: resta nelle righe, scelta, con la nota.
         let lines = copy_lines(&saved, &present, Some(&ottica.id), None);
         let show: Vec<(&str, &str)> = lines.iter().map(|l| (l.description.as_str(), l.note.as_str())).collect();
-        assert_eq!(show, [("Auricolari", "non connesso"), ("Cuffie", ""), ("Monitor 2", ""), ("Uscita ottica", "è l'uscita predefinita: suona già")]);
+        assert_eq!(show, [("Auricolari", "未连接"), ("Cuffie", ""), ("Monitor 2", ""), ("Uscita ottica", "是默认输出：已在播放")]);
     }
 
     #[test]

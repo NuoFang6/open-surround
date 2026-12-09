@@ -34,6 +34,8 @@ pub struct App {
     pub outputs_known: Option<bool>,
     /// Il nodo usa un'altra uscita, cambiata da fuori dopo il primo contatto.
     pub outputs_mismatch: bool,
+    /// Il dispositivo su cui suona l'uscita adesso, secondo il nodo (`dispositivo=` di `stato`).
+    pub active_device: Option<String>,
     /// Su Windows: le copie su più dispositivi (doc 12.18, W3).
     #[cfg(windows)]
     pub copies: crate::copies::Copies,
@@ -57,6 +59,7 @@ impl App {
             sent_outputs: None,
             outputs_known: None,
             outputs_mismatch: false,
+            active_device: None,
             #[cfg(windows)]
             copies: crate::copies::Copies::new(path_for_copies),
         }
@@ -66,7 +69,7 @@ impl App {
     pub fn flush(&mut self) {
         self.error.clear();
         if let Err(e) = self.settings.save(&self.path) {
-            self.error = format!("Impostazioni non salvate: {e:#}");
+            self.error = format!("设置未保存：{e:#}");
         }
         #[cfg(windows)]
         self.copies.apply(self.settings.outputs());
@@ -117,7 +120,7 @@ impl App {
         match control::send(&self.socket, line) {
             Ok(Reply::Ok(_)) => true,
             Ok(Reply::Error(e)) => {
-                self.error = format!("Il nodo ha rifiutato «{line}»: {e}");
+                self.error = format!("节点拒绝了「{line}」：{e}");
                 false
             }
             Err(_) => {
@@ -136,6 +139,7 @@ impl App {
         self.outputs_known = None;
         self.listing = None;
         self.outputs_mismatch = false;
+        self.active_device = None;
     }
 
     /// Chiede al nodo le uscite. Al primo contatto vale la scelta salvata; dopo, un cambio fatto
@@ -147,7 +151,7 @@ impl App {
         match control::send(&self.socket, control::OUTPUTS_QUERY) {
             Ok(Reply::Ok(text)) => {
                 let Ok(listing) = Listing::parse(&text) else {
-                    self.error = "Risposta del nodo a «uscite» non riconosciuta".to_string();
+                    self.error = "无法识别节点对「uscite」的回复".to_string();
                     return;
                 };
                 self.outputs_known = Some(true);
@@ -176,11 +180,23 @@ impl App {
         }
     }
 
+    /// Chiede al nodo di ricaricare la calibrazione del dispositivo su cui suona l'uscita. La
+    /// finestra ha già scritto il file delle impostazioni: il nodo lo rilegge.
+    pub fn send_eq(&mut self) {
+        if !self.connected {
+            return;
+        }
+        match control::send(&self.socket, control::EQ_COMMAND) {
+            Ok(Reply::Ok(_)) => {}
+            Ok(Reply::Error(e)) => self.error = format!("节点拒绝重新加载 EQ：{e}"),
+            Err(_) => self.lost(),
+        }
+    }
+
     /// Manda al nodo l'interruttore generale.
-    pub fn send_dolby(&mut self, on: bool) {
-        match control::send(&self.socket, &control::dolby_command(on)) {
+    pub fn send_dolby(&mut self, on: bool) {        match control::send(&self.socket, &control::dolby_command(on)) {
             Ok(Reply::Ok(_)) => self.sent_dolby = Some(on),
-            Ok(Reply::Error(e)) => self.error = format!("Il nodo ha rifiutato «{}»: {e}", control::dolby_command(on)),
+            Ok(Reply::Error(e)) => self.error = format!("节点拒绝了「{}」：{e}", control::dolby_command(on)),
             Err(_) => self.lost(),
         }
     }
@@ -188,7 +204,7 @@ impl App {
     pub fn send(&mut self, profile: Profile) {
         match control::send(&self.socket, &control::profile_command(&profile)) {
             Ok(Reply::Ok(_)) => self.sent = Some(profile),
-            Ok(Reply::Error(e)) => self.error = format!("Il nodo ha rifiutato {profile}: {e}"),
+            Ok(Reply::Error(e)) => self.error = format!("节点拒绝了 {profile}：{e}"),
             Err(_) => self.lost(),
         }
         self.throttle.sent(Instant::now());
@@ -224,37 +240,42 @@ impl App {
                     }
                 }
                 let modulo = if !node_dolby {
-                    "elaborazione Dolby spenta (stereo)"
+                    "Dolby 处理已关闭（立体声）"
                 } else if field("modulo") == "fermo" {
-                    "in attesa di audio"
+                    "等待音频"
                 } else {
-                    "in elaborazione"
+                    "正在处理"
                 };
                 if self.connected {
                     self.poll_outputs(first);
                 }
+                // Il dispositivo su cui suona l'uscita adesso: lo dice il nodo. `-` è "nessuno".
+                self.active_device = match control::field(&text, "dispositivo") {
+                    Some(d) if d != "-" => Some(d.to_string()),
+                    _ => None,
+                };
                 if !self.connected {
-                    return format!("Nodo non in esecuzione ({})", self.socket.display());
+                    return format!("节点未运行（{}）", self.socket.display());
                 }
                 let mut mismatch = String::new();
                 if !same && !first {
-                    mismatch += &format!(" · il nodo usa {node_profile}");
+                    mismatch += &format!(" · 节点正在使用 {node_profile}");
                 }
                 if node_dolby != dolby && !first {
-                    mismatch += if node_dolby { " · nel nodo Dolby è acceso" } else { " · nel nodo Dolby è spento" };
+                    mismatch += if node_dolby { " · 节点中 Dolby 已开启" } else { " · 节点中 Dolby 已关闭" };
                 }
                 if self.outputs_mismatch {
-                    mismatch += " · nel nodo l'uscita è diversa";
+                    mismatch += " · 节点中的输出不同";
                 }
-                format!("Nodo collegato · {modulo}{mismatch}")
+                format!("节点已连接 · {modulo}{mismatch}")
             }
             Ok(Reply::Error(e)) => {
                 self.connected = true;
-                format!("Il nodo risponde con un errore: {e}")
+                format!("节点返回错误：{e}")
             }
             Err(_) => {
                 self.lost();
-                format!("Nodo non in esecuzione ({})", self.socket.display())
+                format!("节点未运行（{}）", self.socket.display())
             }
         }
     }
@@ -382,7 +403,7 @@ mod tests {
     #[test]
     fn nodo_assente() {
         let mut a = app("assente", std::env::temp_dir().join("os-ui-nessun-nodo.sock"));
-        assert!(a.poll().starts_with("Nodo non in esecuzione"));
+        assert!(a.poll().starts_with("节点未运行"));
         assert!(!a.connected);
         a.settings.select(Kind::Music);
         a.flush();
@@ -396,7 +417,7 @@ mod tests {
         let node = FakeNode::start("cambi", "voice");
         let mut a = app("cambi", node.socket.clone());
         // Primo contatto: il nodo usa voice, le impostazioni film:off → gli si manda film:off.
-        assert!(a.poll().starts_with("Nodo collegato"));
+        assert!(a.poll().starts_with("节点已连接"));
         assert_eq!(node.profile(), "film:off");
         assert_eq!(a.sent, Some(Profile::Film { ieq: Ieq::Off }));
         // Un cambio dall'interfaccia arriva al nodo ed è salvato; ripetere lo stesso stato no.
@@ -408,12 +429,12 @@ mod tests {
         // Cambiato da fuori (os-ctl) dopo il primo contatto: lo si mostra, senza imporre il nostro.
         node.state.lock().unwrap().profile = "music:warm".into();
         let status = a.poll();
-        assert!(status.contains("il nodo usa music:warm"), "{status}");
+        assert!(status.contains("节点正在使用 music:warm"), "{status}");
         assert_eq!(node.profile(), "music:warm");
         // Un rifiuto del nodo diventa un errore da mostrare.
         a.settings.select(Kind::Custom3);
         a.flush();
-        assert!(a.error.contains("rifiutato"), "{}", a.error);
+        assert!(a.error.contains("拒绝"), "{}", a.error);
         std::fs::remove_file(&a.path).unwrap();
     }
 
@@ -423,7 +444,7 @@ mod tests {
         let mut a = app("dolby", node.socket.clone());
         // Salvato spento: al primo contatto il nodo (acceso) viene spento.
         a.settings.set_dolby(false);
-        assert!(a.poll().contains("Dolby spenta"));
+        assert!(a.poll().contains("Dolby 处理已关闭"));
         assert!(!node.state.lock().unwrap().dolby);
         assert_eq!(a.sent_dolby, Some(false));
         // Riacceso dalla finestra: un solo comando, salvato nel file.
@@ -436,7 +457,7 @@ mod tests {
         // Spento da fuori (os-ctl): lo si mostra senza imporre il nostro.
         node.state.lock().unwrap().dolby = false;
         let status = a.poll();
-        assert!(status.contains("nel nodo Dolby è spento"), "{status}");
+        assert!(status.contains("节点中 Dolby 已关闭"), "{status}");
         assert!(!node.state.lock().unwrap().dolby);
         std::fs::remove_file(&a.path).unwrap();
     }
@@ -456,7 +477,7 @@ mod tests {
         a.settings.outputs_mut().set_devices(vec![Output::new(HDMI, "Monitor"), Output::new(BUDS, "Auricolari")]).unwrap();
         a.settings.outputs_mut().set_sync(false);
         // Primo contatto: il nodo è in automatica, vale la scelta salvata. Prima la sincronia.
-        assert!(a.poll().starts_with("Nodo collegato"));
+        assert!(a.poll().starts_with("节点已连接"));
         assert_eq!(node.output_changes(), ["sincronia off".to_string(), format!("uscita {HDMI} {BUDS}")]);
         assert!(node.state.lock().unwrap().choice.same_devices(a.settings.outputs()));
         // Le righe: i tre sink del nodo, con le spunte salvate.
@@ -495,11 +516,11 @@ mod tests {
         a.poll();
         let lines = crate::view::output_lines(a.settings.outputs(), a.listing.as_ref());
         let buds = lines.iter().find(|l| l.name == BUDS).unwrap();
-        assert!(buds.chosen && buds.note == "non connesso", "{buds:?}");
+        assert!(buds.chosen && buds.note == "未连接", "{buds:?}");
         // Cambiata da fuori (os-ctl uscita auto): la si mostra, senza rimandare la nostra.
         node.state.lock().unwrap().choice.set_devices(Vec::new()).unwrap();
         let status = a.poll();
-        assert!(status.contains("nel nodo l'uscita è diversa"), "{status}");
+        assert!(status.contains("节点中的输出不同"), "{status}");
         assert!(a.outputs_mismatch);
         assert_eq!(node.output_changes().len(), 1, "nessun comando in più");
         // Una modifica dalla finestra la sostituisce.
@@ -517,7 +538,7 @@ mod tests {
         node.state.lock().unwrap().outputs = false;
         let mut a = app("vecchio", node.socket.clone());
         a.settings.outputs_mut().set_chosen(Output::new(HDMI, "Monitor"), true).unwrap();
-        assert!(a.poll().starts_with("Nodo collegato"));
+        assert!(a.poll().starts_with("节点已连接"));
         assert_eq!(a.outputs_known, Some(false));
         a.settings.select(Kind::Music);
         a.flush();
