@@ -80,7 +80,10 @@ mkdir -p "$BIN" "$DATA" "$(dirname "$UNIT")" "$(dirname "$DESKTOP")"
 for t in "${TOOLS[@]}"; do install -m 755 "$SRC_BIN/$t" "$BIN/$t"; done
 [ "$(realpath "$DLL")" = "$(realpath -m "$DATA/DolbyAudioProcessing.dll")" ] || install -m 644 "$DLL" "$DATA/DolbyAudioProcessing.dll"
 install -m 644 "$SRC_SHARE/open-surround.service" "$UNIT"
-install -m 644 "$SRC_SHARE/open-surround.desktop" "$DESKTOP"
+# Il percorso di Exec è assoluto: i desktop environment (KDE in particolare) non usano la PATH
+# della shell, quindi `Exec=os-ui` non si trova se ~/.local/bin non è nella PATH della sessione.
+sed "s|^Exec=os-ui$|Exec=$BIN/os-ui|" "$SRC_SHARE/open-surround.desktop" > "$DESKTOP"
+chmod 644 "$DESKTOP"
 DLL_SHA="$(sha256sum "$DATA/DolbyAudioProcessing.dll" | cut -d' ' -f1)"
 printf '{\n  "version": "%s",\n  "commit": "%s",\n  "source": "%s",\n  "dll_sha256": "%s"\n}\n' \
     "${VERSION:-sconosciuta}" "$COMMIT" "$SOURCE" "$DLL_SHA" > "$INSTALLED.nuovo"
