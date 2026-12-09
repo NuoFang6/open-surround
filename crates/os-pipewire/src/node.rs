@@ -113,6 +113,8 @@ struct Rt {
     channels: [usize; 2],
     /// Ultima fine di sessione già eseguita (confronto con `Shared::sessions_ended`).
     ended: u64,
+    /// Calibrazione del dispositivo su cui suona l'uscita (None: nessuna).
+    eq: Option<crate::eq::Chain>,
 }
 
 /// Cicli d'ingresso che l'uscita tiene da parte per ciascun sink, oltre a quello in elaborazione.
@@ -259,6 +261,9 @@ struct Shared {
     sessions_ended: AtomicU64,
     /// Cambi di profilo pronti, dal thread principale al real time (che non aspetta il lock).
     control: std::sync::Mutex<Vec<Change>>,
+    /// Curva di calibrazione pronta per il real time, dal thread principale. `Some(None)` vuol
+    /// dire "nessuna EQ": è diverso da "non è cambiato niente", che è il campo `None` esterno.
+    eq: std::sync::Mutex<Option<Option<os_profiles::OutputEqCurve>>>,
     /// Interruttore generale spento (doc 12.16): lo scrive il thread principale, il ciclo
     /// successivo lo passa allo Streamer.
     bypass: AtomicBool,
@@ -379,6 +384,23 @@ impl Shared {
                 }
             }
         }
+        // Calibrazione: si ricostruisce solo quando il thread principale ne ha preparata una
+        // diversa. `try_lock`: il thread real time non aspetta mai il thread principale.
+        if let Ok(mut pending) = self.eq.try_lock() {
+            if let Some(wanted) = pending.take() {
+                let same = match (&wanted, &rt.eq) {
+                    (Some(c), Some(chain)) => chain.same_as(c),
+                    (None, None) => true,
+                    _ => false,
+                };
+                if !same {
+                    rt.eq = wanted.as_ref().and_then(crate::eq::Chain::new);
+                    if let Some(chain) = rt.eq.as_mut() {
+                        chain.reset();
+                    }
+                }
+            }
+        }
         let bypass = self.bypass.load(Ordering::Acquire);
         if bypass != rt.streamer.bypass() && rt.streamer.set_bypass(bypass).is_err() {
             self.stats.errors.fetch_add(1, Ordering::Relaxed);
@@ -446,6 +468,11 @@ impl Shared {
             left.fill(0.0);
             right.fill(0.0);
         }
+        // Calibrazione del dispositivo dopo il modulo e il volume, come un EQ di sistema: agisce
+        // sull'uscita che l'utente sente, qualunque sia il profilo Dolby.
+        if let Some(chain) = rt.eq.as_mut() {
+            chain.process(left, right);
+        }
         self.latency.store(rt.streamer.latency(), Ordering::Relaxed);
         self.stats.resets.store(rt.streamer.resets(), Ordering::Relaxed);
         self.stats.changes.store(rt.streamer.changes(), Ordering::Relaxed);
@@ -468,6 +495,9 @@ struct Volumes {
     master: f32,
     vols: [Vec<f32>; 2],
     mute: [bool; 2],
+    /// Mute messo dal nodo per seguire il dispositivo fisico (non dall'utente): solo quello si
+    /// toglie quando il fisico torna acceso.
+    followed: [bool; 2],
     verbose: bool,
 }
 
@@ -540,6 +570,8 @@ impl Volumes {
         }
         if let Some(m) = p.mute {
             self.mute[idx] = m;
+            // Un mute messo dall'utente sul nostro sink non è "seguito": il nodo non lo toglierà.
+            self.followed[idx] = false;
         }
         let neutral = p.soft_volumes.is_some_and(|s| s.iter().all(|&x| x == 1.0)) && p.soft_mute != Some(true);
         if !neutral {
@@ -558,7 +590,41 @@ impl Volumes {
                 self.vols[o] = vec![master; self.vols[o].len()];
             }
             self.mute[o] = self.mute[idx];
+            self.followed[o] = self.followed[idx];
             self.set_props(o);
+        }
+    }
+
+    /// Il dispositivo fisico è stato messo in muto (o tolto): i sink del nodo mostrano lo stesso
+    /// stato, così l'interfaccia non racconta una cosa diversa da quella che si sente. Un mute
+    /// messo dall'utente sui nostri sink vince: quando il fisico torna acceso si toglie solo il
+    /// mute che aveva messo il nodo.
+    fn follow_mute(&mut self, muted: bool) {
+        for idx in 0..2 {
+            if muted {
+                if self.mute[idx] {
+                    // Già muto: se l'ha messo l'utente resta suo, altrimenti è nostro.
+                    continue;
+                }
+                self.mute[idx] = true;
+                self.followed[idx] = true;
+                self.set_props(idx);
+            } else {
+                if !self.followed[idx] {
+                    continue;
+                }
+                self.mute[idx] = false;
+                self.followed[idx] = false;
+                self.set_props(idx);
+            }
+        }
+        let master = if self.mute.iter().any(|&m| m) { 0.0 } else { self.vols[0].iter().copied().fold(0.0, f32::max) };
+        if master != self.master {
+            self.master = master;
+            self.publish();
+            if self.verbose {
+                eprintln!("volume dopo il modulo: {:.4} (mute del dispositivo fisico: {muted})", self.master * self.fixed);
+            }
         }
     }
 }
@@ -605,6 +671,19 @@ fn block_signals() {
 pub fn run(args: Args) -> Result<()> {
     block_signals();
     let verbose = args.module.verbose;
+    // Convivenza con virtual-surround-manager: due catene di virtualizzazione insieme si
+    // sommano. Con l'avvio automatico attivo, open-surround prende il posto di VSM: lo si ferma
+    // in modo pulito e lo si toglie dall'avvio automatico (VSM non si modifica: SIGTERM e il
+    // file XDG di autostart sono interfacce pubbliche). Senza avvio automatico non si tocca
+    // niente: è una scelta dell'utente.
+    if let Some(settings) = &args.settings {
+        if os_profiles::Settings::load(settings).map(|s| s.autostart()).unwrap_or(false) {
+            os_profiles::vsm::stop_vsm(verbose);
+            if let Err(e) = os_profiles::vsm::disable_vsm_autostart(settings, verbose) {
+                eprintln!("[vsm] avvio automatico non tolto: {e:#}");
+            }
+        }
+    }
     let engine = args.module.open::<LinuxBackend>()?;
     let block = engine.block_frames();
     let channels = [args.channels, 2];
@@ -621,7 +700,7 @@ pub fn run(args: Args) -> Result<()> {
         streamer.set_idle_reset(Some(args.idle_ms as usize * SAMPLE_RATE as usize / 1000));
     }
     let shared = Arc::new(Shared {
-        rt: UnsafeCell::new(Rt { streamer, routes, channels, ended: 0 }),
+        rt: UnsafeCell::new(Rt { streamer, routes, channels, ended: 0, eq: None }),
         captures: Default::default(),
         playback: AtomicPtr::new(std::ptr::null_mut()),
         position: Default::default(),
@@ -634,6 +713,7 @@ pub fn run(args: Args) -> Result<()> {
         latency: AtomicUsize::new(0),
         sessions_ended: AtomicU64::new(0),
         control: std::sync::Mutex::new(Vec::with_capacity(8)),
+        eq: std::sync::Mutex::new(None),
         bypass: AtomicBool::new(args.bypass),
         stats: Stats::default(),
     });
@@ -699,6 +779,7 @@ pub fn run(args: Args) -> Result<()> {
         master: 1.0,
         vols: [vec![1.0; args.channels], vec![1.0; 2]],
         mute: [false; 2],
+        followed: [false; 2],
         verbose,
     }));
 
@@ -822,9 +903,13 @@ pub fn run(args: Args) -> Result<()> {
         verbose,
     );
 
+    // Il dispositivo fisico su cui suona l'uscita: decide quale calibrazione vale. Il nodo
+    // d'uscita non ha ancora un id qui (lo assegna il server): si risolve per nome nel registro.
+    let (physical, _physical_listener) = crate::physical::Physical::start(&registry, format!("{}-output", args.name), verbose);
+
     // Comandi di controllo (cambio di profilo a caldo): FIFO per gli script, socket con
     // risposta per l'interfaccia (doc 12.15, L2). Stesso stato per entrambi.
-    let ctl = Rc::new(RefCell::new(Control::new(shared.clone(), &args.module.blobs, args.module.mode, dest.clone())));
+    let ctl = Rc::new(RefCell::new(Control::new(shared.clone(), &args.module.blobs, args.module.mode, dest.clone(), args.settings.clone(), physical.clone())));
     let _control = match &args.control {
         Some(path) => {
             let fifo = open_fifo(path)?;
@@ -853,8 +938,19 @@ pub fn run(args: Args) -> Result<()> {
     let published = std::cell::Cell::new(usize::MAX);
     let last_cycles = std::cell::Cell::new(0u64);
     let dest_t = dest.clone();
+    let ctl_t = ctl.clone();
+    let physical_t = physical.clone();
+    let volumes_t = volumes.clone();
     let timer = mainloop.loop_().add_timer(move |_| {
         dest_t.borrow_mut().tick();
+        // Il dispositivo raggiunto dall'uscita può cambiare in automatica (o con la combinata):
+        // la calibrazione segue quello vero, non la scelta salvata.
+        let device = physical_t.borrow().current().map(str::to_string);
+        ctl_t.borrow_mut().refresh_eq(device.as_deref());
+        // Mute del dispositivo fisico → mute dei nostri sink.
+        if let Some(muted) = physical_t.borrow_mut().take_mute_change() {
+            volumes_t.borrow_mut().follow_mute(muted);
+        }
         let lat = sh_t.latency.load(Ordering::Relaxed);
         if sh_t.stats.cycles.load(Ordering::Relaxed) > 0 && lat != published.get() {
             published.set(lat);
@@ -985,15 +1081,88 @@ struct Control {
     /// Cambi accettati (consegnati al modulo o in attesa).
     accepted: u64,
     dest: Rc<RefCell<crate::destination::Destination>>,
+    /// Calibrazione per dispositivo: file delle impostazioni e curva applicata adesso.
+    settings: Option<std::path::PathBuf>,
+    eq_device: Option<String>,
+    eq_state: String,
+    /// Il dispositivo fisico su cui suona l'uscita.
+    physical: Rc<RefCell<crate::physical::Physical>>,
 }
 
 impl Control {
-    fn new(shared: Arc<Shared>, blobs: &BlobSource, mode: Mode, dest: Rc<RefCell<crate::destination::Destination>>) -> Control {
+    fn new(
+        shared: Arc<Shared>,
+        blobs: &BlobSource,
+        mode: Mode,
+        dest: Rc<RefCell<crate::destination::Destination>>,
+        settings: Option<std::path::PathBuf>,
+        physical: Rc<RefCell<crate::physical::Physical>>,
+    ) -> Control {
         let current = match &blobs.profile {
             Some(p) => p.clone(),
             None => blobs.captures.iter().map(|c| c.display().to_string()).collect::<Vec<_>>().join(","),
         };
-        Control { shared, blobs: blobs.clone(), mode, pending: String::new(), current, accepted: 0, dest }
+        Control {
+            shared,
+            blobs: blobs.clone(),
+            mode,
+            pending: String::new(),
+            current,
+            accepted: 0,
+            dest,
+            settings,
+            eq_device: None,
+            eq_state: "nessuna".into(),
+            physical,
+        }
+    }
+
+    /// La curva che vale per il dispositivo su cui suona l'uscita, e la ricostruzione del
+    /// thread real time. Chiamata quando cambia il dispositivo o quando la finestra cambia la
+    /// scelta; senza file delle impostazioni non c'è calibrazione.
+    fn refresh_eq(&mut self, device: Option<&str>) {
+        let Some(path) = self.settings.as_ref() else { return };
+        if device == self.eq_device.as_deref() {
+            return;
+        }
+        self.eq_device = device.map(str::to_string);
+        let Some(device) = device else {
+            self.eq_state = "nessun dispositivo".into();
+            self.push_eq(None);
+            return;
+        };
+        let settings = match os_profiles::Settings::load(path) {
+            Ok(s) => s,
+            Err(e) => {
+                self.eq_state = format!("impostazioni illeggibili: {e:#}");
+                return;
+            }
+        };
+        match settings.eq_curve_for(device) {
+            None => {
+                self.eq_state = format!("{device}: EQ spento");
+                self.push_eq(None);
+            }
+            Some(Ok(curve)) => {
+                self.eq_state = format!("{device}: {} filtri, guadagno {:+.2} dB", curve.filters.len(), curve.gain_db);
+                self.push_eq(Some(curve));
+            }
+            Some(Err(e)) => {
+                // Un file rotto non deve far suonare una curva sbagliata: si resta senza EQ e
+                // lo si dice.
+                self.eq_state = format!("{device}: EQ non applicato: {e:#}");
+                self.push_eq(None);
+            }
+        }
+        if !self.eq_state.contains("nessun") {
+            eprintln!("[calibrazione] {}", self.eq_state);
+        }
+    }
+
+    fn push_eq(&self, curve: Option<os_profiles::OutputEqCurve>) {
+        if let Ok(mut slot) = self.shared.eq.lock() {
+            *slot = Some(curve);
+        }
     }
 
     fn read(&mut self, f: &mut std::fs::File) {
@@ -1020,7 +1189,7 @@ impl Control {
             ["stato"] => {
                 let s = &self.shared.stats;
                 Ok(format!(
-                    "profilo={} dolby={} modulo={} cambi={} consegnati={} fini-sessione={} uscita={} versione={} commit={}",
+                    "profilo={} dolby={} modulo={} cambi={} consegnati={} fini-sessione={} uscita={} versione={} commit={} dispositivo={} eq={}",
                     self.current,
                     os_profiles::control::on_off(!self.shared.bypass.load(Ordering::Acquire)),
                     if s.idle.load(Ordering::Relaxed) { "fermo" } else { "in-moto" },
@@ -1030,6 +1199,8 @@ impl Control {
                     self.dest.borrow().choice().state_field(),
                     os_profiles::version::VERSION,
                     os_profiles::version::short_commit(),
+                    self.eq_device.as_deref().unwrap_or("-"),
+                    self.eq_state.replace(' ', "_"),
                 ))
             }
             ["profilo", target, rest @ ..] => {
@@ -1067,7 +1238,15 @@ impl Control {
                 self.dest.borrow_mut().set_sync(on)?;
                 Ok(format!("sincronia {v}"))
             }
-            _ => bail!("comando sconosciuto (profilo <cartella|stato> [frame <n>], dolby <on|off>, uscita auto|<node.name>…, sincronia <on|off>, uscite, stato)"),
+            // La finestra ha cambiato l'EQ: si ricarica per il dispositivo di adesso. Non passa
+            // per il file delle impostazioni (lo ha già scritto lei), si rilegge.
+            ["eq"] => {
+                self.eq_device = None;
+                let device = self.physical.borrow().current().map(str::to_string);
+                self.refresh_eq(device.as_deref());
+                Ok(self.eq_state.replace(' ', "_"))
+            }
+            _ => bail!("comando sconosciuto (profilo <cartella|stato> [frame <n>], dolby <on|off>, uscita auto|<node.name>…, sincronia <on|off>, uscite, eq, stato)"),
         }
     }
 }

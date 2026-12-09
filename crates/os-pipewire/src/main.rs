@@ -74,7 +74,11 @@ mod combine;
 #[cfg(all(target_os = "linux", target_arch = "x86_64"))]
 mod destination;
 #[cfg(all(target_os = "linux", target_arch = "x86_64"))]
+mod eq;
+#[cfg(all(target_os = "linux", target_arch = "x86_64"))]
 mod node;
+#[cfg(all(target_os = "linux", target_arch = "x86_64"))]
+mod physical;
 #[cfg(all(target_os = "linux", target_arch = "x86_64"))]
 mod route;
 

@@ -20,7 +20,8 @@ use anyhow::{bail, Context as _, Result};
 use serde::{Deserialize, Serialize};
 
 use crate::model::{Custom, Ieq, Profile, GEQ_RANGE};
-use crate::outputs::{Choice, Output};
+use crate::output_eq::DeviceEq;
+use crate::outputs::{device_key, Choice, Output};
 
 /// I sette profili dell'app, nell'ordine in cui li mostra.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
@@ -117,13 +118,25 @@ pub struct Settings {
     dolby: bool,
     /// Dispositivi su cui suona l'uscita del nodo e sincronia (doc 12.18).
     outputs: Choice,
+    /// Avvio automatico all'accesso (il servizio utente `open-surround` abilitato).
+    autostart: bool,
+    /// Curva di calibrazione per dispositivo, per chiave di [`device_key`].
+    eqs: Vec<DeviceEq>,
 }
 
 impl Default for Settings {
     /// Tutti i profili al loro "Predefinito"; attivo Film. Lo stato di una prima installazione
     /// di Dolby Access non è stato catturato: è una scelta, non una misura.
     fn default() -> Self {
-        Settings { active: Kind::Film, profiles: Kind::ALL.map(Kind::factory), performance: true, dolby: true, outputs: Choice::default() }
+        Settings {
+            active: Kind::Film,
+            profiles: Kind::ALL.map(Kind::factory),
+            performance: true,
+            dolby: true,
+            outputs: Choice::default(),
+            autostart: true,
+            eqs: Vec::new(),
+        }
     }
 }
 
@@ -166,6 +179,53 @@ impl Settings {
     /// La scelta dei dispositivi da cambiare. Le altre impostazioni non dipendono da lei.
     pub fn outputs_mut(&mut self) -> &mut Choice {
         &mut self.outputs
+    }
+
+    /// Avvio automatico all'accesso.
+    pub fn autostart(&self) -> bool {
+        self.autostart
+    }
+
+    pub fn set_autostart(&mut self, on: bool) {
+        self.autostart = on;
+    }
+
+    /// Le curve di calibrazione scelte, una per dispositivo.
+    pub fn eqs(&self) -> &[DeviceEq] {
+        &self.eqs
+    }
+
+    /// La curva scelta per un dispositivo ([`device_key`]): quella salvata, oppure una voce
+    /// vuota (EQ spento, nessun file) che non viene memorizzata finché non la si tocca.
+    pub fn eq_for(&self, device: &str) -> DeviceEq {
+        let key = device_key(device);
+        self.eqs.iter().find(|e| e.device == key).cloned().unwrap_or_else(|| DeviceEq::new(device, false, String::new()))
+    }
+
+    /// La curva che vale adesso per un dispositivo: `None` se l'EQ è spento o non ha un file.
+    /// Un file illeggibile è un errore, non un silenzio: chi chiama lo mostra.
+    pub fn eq_curve_for(&self, device: &str) -> Option<anyhow::Result<crate::output_eq::Curve>> {
+        let eq = self.eq_for(device);
+        if !eq.enabled || eq.path.is_empty() {
+            return None;
+        }
+        Some(crate::output_eq::Curve::load(std::path::Path::new(&eq.path)))
+    }
+
+    /// Imposta l'EQ di un dispositivo: acceso/spento e percorso della curva. `path` vuoto
+    /// toglie il file.
+    pub fn set_eq(&mut self, device: &str, enabled: bool, path: &str) {
+        let key = device_key(device).to_string();
+        let path = path.to_string();
+        match self.eqs.iter_mut().find(|e| e.device == key) {
+            Some(e) => {
+                e.enabled = enabled;
+                e.path = path;
+            }
+            None => self.eqs.push(DeviceEq::new(key, enabled, path)),
+        }
+        // Un dispositivo senza EQ e senza file non occupa spazio nel file delle impostazioni.
+        self.eqs.retain(|e| e.enabled || !e.path.is_empty());
     }
 
     /// Modalità performance di Gaming.
@@ -302,6 +362,8 @@ impl Settings {
             profiles: self.profiles.iter().map(Profile::to_string).collect(),
             outputs,
             outputs_sync,
+            autostart: (!self.autostart).then_some(false),
+            output_eq: self.eqs.clone(),
         };
         serde_json::to_string_pretty(&file).unwrap() + "\n"
     }
@@ -312,7 +374,23 @@ impl Settings {
             bail!("versione {} delle impostazioni, attesa {VERSION}", file.version);
         }
         let outputs = Choice::new(file.outputs, file.outputs_sync.unwrap_or(true)).context("outputs")?;
-        let mut s = Settings { active: file.active.parse()?, performance: file.gaming_performance, dolby: file.dolby, outputs, ..Settings::default() };
+        let mut eqs: Vec<DeviceEq> = Vec::new();
+        for e in file.output_eq {
+            let key = device_key(&e.device).to_string();
+            match eqs.iter_mut().find(|x| x.device == key) {
+                Some(x) => *x = DeviceEq { device: key, ..e },
+                None => eqs.push(DeviceEq { device: key, ..e }),
+            }
+        }
+        let mut s = Settings {
+            active: file.active.parse()?,
+            performance: file.gaming_performance,
+            dolby: file.dolby,
+            outputs,
+            autostart: file.autostart.unwrap_or(true),
+            eqs,
+            ..Settings::default()
+        };
         let mut seen = [false; 7];
         for text in &file.profiles {
             let p: Profile = text.parse()?;
@@ -353,6 +431,12 @@ struct File {
     outputs: Vec<Output>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     outputs_sync: Option<bool>,
+    /// Avvio automatico: si scrive solo spento (acceso è il default).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    autostart: Option<bool>,
+    /// Curve di calibrazione per dispositivo.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    output_eq: Vec<DeviceEq>,
 }
 
 fn acceso() -> bool {
