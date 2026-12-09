@@ -1,10 +1,10 @@
 [Desktop Entry]
 Type=Application
 Name=open-surround
-GenericName=Dolby Atmos for Headphones
-Comment=Profili ed equalizzatore di Dolby Atmos for Headphones su Linux
+GenericName=Dolby Atmos 耳机版
+Comment=Linux 上的 Dolby Atmos 耳机版：配置文件与均衡器
 Exec=os-ui
 Icon=audio-headphones
 Terminal=false
 Categories=AudioVideo;Audio;
-Keywords=dolby;atmos;surround;equalizzatore;cuffie;
+Keywords=dolby;atmos;surround;equalizer;headphones;耳机;环绕;
