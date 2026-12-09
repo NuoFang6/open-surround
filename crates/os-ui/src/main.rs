@@ -120,7 +120,11 @@ fn refresh(ui: &AppWindow, app: &App, rebuild: bool) {
     }
     refresh_outputs(ui, app, rebuild);
     #[cfg(not(windows))]
-    ui.set_node_ok(app.connected);
+    {
+        ui.set_node_ok(app.connected);
+        // Il servizio è fermo e la finestra non è riuscita ad avviarlo: il pulsante lo dice.
+        ui.set_node_stopped(!app.connected && os_profiles::service::known());
+    }
     ui.set_error(SharedString::from(app.error.as_str()));
 }
 
@@ -297,6 +301,25 @@ fn build(app: &Rc<RefCell<App>>) -> Result<AppWindow> {
             false,
         )
     });
+    // "Avvia il nodo": avvia il servizio fermo. Serve dopo un'uscita completa: riaprendo la finestra
+    // dal menu il nodo deve tornare, e la finestra lo fa già da sola, ma un pulsante lo rende
+    // esplicito.
+    #[cfg(not(windows))]
+    {
+        let a = app.clone();
+        let weak = ui.as_weak();
+        ui.on_start_node(move || {
+            let mut s = a.borrow_mut();
+            match os_profiles::service::start() {
+                Ok(()) => s.error.clear(),
+                Err(e) => s.error = format!("Servizio non avviato: {e:#}"),
+            }
+            s.start_attempt = Some(Instant::now());
+            if let Some(ui) = weak.upgrade() {
+                refresh(&ui, &s, true);
+            }
+        });
+    }
     Ok(ui)
 }
 

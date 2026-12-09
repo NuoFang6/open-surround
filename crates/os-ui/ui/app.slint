@@ -99,6 +99,9 @@ export component AppWindow inherits Window {
     in property <[Band]> geq;
     in property <string> node-status;
     in property <bool> node-ok;
+    // Il servizio è fermo e la finestra non è riuscita ad avviarlo: il pulsante lo dice.
+    in property <bool> node-stopped;
+    callback start-node;
     in property <string> error;
 
     // Pagina a destra: 0 i controlli del profilo attivo, 1 la sezione "Uscita".
@@ -460,6 +463,11 @@ export component AppWindow inherits Window {
                     font-size: 12px;
                     vertical-alignment: center;
                     overflow: elide;
+                    horizontal-stretch: 1;
+                }
+                if root.node-stopped: Button {
+                    text: "Avvia il nodo";
+                    clicked => { root.start-node(); }
                 }
             }
             if root.error != "": Text {

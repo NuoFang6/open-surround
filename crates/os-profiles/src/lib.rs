@@ -5,13 +5,15 @@
 //! (L2, [`Profile`]) produce un [`DolbyContext`] identico per i 19 stati catturati.
 //! [`Settings`] è la logica dell'interfaccia della fase 6 (doc 12.15): il profilo attivo e le
 //! impostazioni di ognuno dei sette profili, con il loro file JSON. [`Choice`] è la scelta dei
-//! dispositivi su cui suona l'uscita del nodo (doc 12.18).
+//! dispositivi su cui suona l'uscita del nodo (doc 12.18). [`service`] è il servizio utente che
+//! tiene in vita il nodo.
 
 pub mod blob;
 pub mod check;
 pub mod control;
 pub mod model;
 pub mod outputs;
+pub mod service;
 pub mod settings;
 pub mod version;
 pub mod wire;
