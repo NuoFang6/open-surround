@@ -265,13 +265,13 @@ mod tests {
         let hdmi = Output::new("alsa_output.pci-0000_01_00.1.hdmi-stereo", "Monitor");
         let mut s = Settings::default();
         // Nessuna curva: spenta, "未选择".
-        let lines = eq_lines(&s, &[hdmi.clone()], None);
+        let lines = eq_lines(&s, std::slice::from_ref(&hdmi), None);
         assert_eq!(lines.len(), 1);
         assert!(!lines[0].enabled && lines[0].file == "未选择" && !lines[0].active);
         // La chiave è il dispositivo: il suffisso del Bluetooth non conta.
         s.set_eq("bluez_output.AA_BB_CC_DD_EE_FF.1", true, "/tmp/curve.txt");
         s.outputs_mut().set_devices(vec![buds.clone()]).unwrap();
-        let lines = eq_lines(&s, &[hdmi.clone()], Some("bluez_output.AA_BB_CC_DD_EE_FF.2"));
+        let lines = eq_lines(&s, std::slice::from_ref(&hdmi), Some("bluez_output.AA_BB_CC_DD_EE_FF.2"));
         let buds_line = lines.iter().find(|l| l.name == buds.name).unwrap();
         assert!(buds_line.enabled && buds_line.active, "{buds_line:?}");
         assert_eq!(buds_line.file, "curve.txt");

@@ -170,7 +170,9 @@ impl TrayHandle {
     /// servizio D-Bus perché rilegga proprietà e tooltip.
     pub fn refresh(&self) {
         let _ = self.handle.update(|t| {
-            t.state.lock().ok().map(|mut s| *s = t.read_state());
+            if let Ok(mut s) = t.state.lock() {
+                *s = t.read_state();
+            }
         });
     }
 

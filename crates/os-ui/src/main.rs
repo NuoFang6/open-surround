@@ -619,7 +619,22 @@ fn main() -> Result<()> {
         });
     }
 
-    ui.run()?;
+    // Con l'icona nella barra di stato, chiudere la finestra deve solo nasconderla: `hide()`
+    // toglie l'ultimo riferimento che tiene vivo il loop, quindi `run()` lo farebbe finire e
+    // l'icona sparirebbe con il processo. `run_event_loop_until_quit` lascia il loop acceso
+    // finché non lo si chiede ("完全退出" o la voce dell'icona). Senza icona (Windows, o se non
+    // è partita) vale il comportamento di `run()`: chiusa la finestra, il programma esce.
+    #[cfg(target_os = "linux")]
+    let keep_alive = tray.is_some();
+    #[cfg(not(target_os = "linux"))]
+    let keep_alive = false;
+    if keep_alive {
+        ui.show()?;
+        slint::run_event_loop_until_quit()?;
+        ui.hide()?;
+    } else {
+        ui.run()?;
+    }
     // Le variabili vanno tenute vive fino a qui: i timer si fermano alla distruzione.
     #[cfg(target_os = "linux")]
     {
