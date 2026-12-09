@@ -16,6 +16,17 @@ export struct OutputRow {
     note: string, // "non connesso" per un dispositivo scelto e assente
 }
 
+// Una riga della sezione "Calibrazione" (EQ per dispositivo).
+export struct EqRow {
+    name: string,
+    description: string,
+    // Il dispositivo su cui suona l'uscita adesso.
+    active: bool,
+    enabled: bool,
+    file: string, // nome del file, o "nessuna"
+    note: string, // stato: filtri, guadagno, errori
+}
+
 component ProfileButton inherits Rectangle {
     in property <string> text;
     // Per l'accessibilità (e i test), se diversa dal testo.
@@ -32,11 +43,13 @@ component ProfileButton inherits Rectangle {
     accessible-action-default => { root.clicked(); }
     Text {
         x: 14px;
+        width: parent.width - 28px;
         text: root.text;
         vertical-alignment: center;
         font-size: 14px;
         font-weight: selected ? 600 : 400;
         color: selected ? Palette.accent-foreground : Palette.foreground;
+        overflow: elide;
     }
     ta := TouchArea {
         clicked => { root.clicked(); }
@@ -102,6 +115,7 @@ export component AppWindow inherits Window {
     in property <string> error;
 
     // Pagina a destra: 0 i controlli del profilo attivo, 1 la sezione "Uscita".
+    // Pagina a destra: 0 i controlli del profilo attivo, 1 "Uscita", 2 "Calibrazione".
     in-out property <int> page;
     // Uscita (doc 12.18): dispositivi presenti e scelti, sincronia (vale con due o più).
     in property <[OutputRow]> outputs;
@@ -115,6 +129,15 @@ export component AppWindow inherits Window {
     in property <string> outputs-main;
     callback set-output(int, bool);
     callback set-outputs-sync(bool);
+
+    // Calibrazione: la curva Equalizer APO di ogni dispositivo.
+    in property <[EqRow]> eqs;
+    in property <string> eq-summary;
+    in property <string> eq-note;
+    in property <bool> eq-here; // solo Linux: la calibrazione è nel nodo
+    callback set-eq-enabled(int, bool);
+    callback pick-eq-file(int);
+    callback clear-eq-file(int);
 
     // Aggiornamenti (doc 12.15, "Aggiornamenti")
     in property <string> version-text;
@@ -193,6 +216,12 @@ export component AppWindow inherits Window {
                     label: "Uscita: " + root.outputs-summary;
                     selected: root.page == 1;
                     clicked => { root.page = 1; }
+                }
+                if root.eq-here: ProfileButton {
+                    text: "Calibrazione: " + root.eq-summary;
+                    label: "Calibrazione: " + root.eq-summary;
+                    selected: root.page == 2;
+                    clicked => { root.page = 2; }
                 }
             }
         }
@@ -439,6 +468,68 @@ export component AppWindow inherits Window {
                 }
                 if root.outputs-note != "": Text {
                     text: root.outputs-note;
+                    font-size: 12px;
+                    wrap: word-wrap;
+                    color: #d68910;
+                }
+            }
+
+            // Calibrazione: la curva Equalizer APO del dispositivo su cui suona l'uscita.
+            if root.page == 2: VerticalLayout {
+                spacing: 14px;
+                vertical-stretch: 1;
+                Text {
+                    text: "Calibrazione";
+                    font-size: 22px;
+                    font-weight: 600;
+                }
+                Text {
+                    text: "Un EQ di uscita per dispositivo. La curva usa il formato parametri di Equalizer APO (Preamp, PK, LSC, HSC) e si applica dopo l'elaborazione Dolby e il volume. Il guadagno è normalizzato al picco della risposta, quindi l'EQ non può alzare il segnale sopra il livello di prima.";
+                    font-size: 12px;
+                    wrap: word-wrap;
+                    opacity: 0.8;
+                }
+                GroupBox {
+                    title: "Dispositivi";
+                    vertical-stretch: 1;
+                    if root.eqs.length > 0: ListView {
+                        for row[i] in root.eqs: VerticalLayout {
+                            padding-bottom: 8px;
+                            spacing: 4px;
+                            HorizontalLayout {
+                                spacing: 10px;
+                                CheckBox {
+                                    text: (row.active ? "▶ " : "") + row.description;
+                                    checked: row.enabled;
+                                    toggled => { root.set-eq-enabled(i, self.checked); }
+                                }
+                                Rectangle { }
+                                Button {
+                                    text: row.file == "nessuna" ? "Scegli curva…" : "Cambia…";
+                                    clicked => { root.pick-eq-file(i); }
+                                }
+                                if row.file != "nessuna": Button {
+                                    text: "Togli";
+                                    clicked => { root.clear-eq-file(i); }
+                                }
+                            }
+                            Text {
+                                text: row.file + (row.note == "" ? "" : "  ·  " + row.note);
+                                font-size: 11px;
+                                opacity: 0.65;
+                                wrap: word-wrap;
+                            }
+                        }
+                    }
+                    if root.eqs.length == 0: Text {
+                        text: "Nessun dispositivo di uscita.";
+                        font-size: 12px;
+                        opacity: 0.7;
+                        vertical-alignment: top;
+                    }
+                }
+                if root.eq-note != "": Text {
+                    text: root.eq-note;
                     font-size: 12px;
                     wrap: word-wrap;
                     color: #d68910;

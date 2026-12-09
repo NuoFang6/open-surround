@@ -72,7 +72,8 @@ impl Args {
                     a.page = match val()?.as_str() {
                         "profili" => 0,
                         "uscita" => 1,
-                        p => bail!("--page: profili o uscita, non {p}"),
+                        "calibrazione" => 2,
+                        p => bail!("--page: profili, uscita o calibrazione, non {p}"),
                     }
                 }
                 "--snapshot" => a.snapshot = Some(val()?.into()),
@@ -119,6 +120,7 @@ fn refresh(ui: &AppWindow, app: &App, rebuild: bool) {
         }
     }
     refresh_outputs(ui, app, rebuild);
+    refresh_eq(ui, app, rebuild);
     #[cfg(not(windows))]
     ui.set_node_ok(app.connected);
     ui.set_error(SharedString::from(app.error.as_str()));
@@ -133,6 +135,54 @@ fn output_lines(app: &App) -> Vec<view::OutputLine> {
     return view::copy_lines(app.settings.outputs(), &app.copies.present, app.copies.main_id.as_deref(), app.copies.fresh_status());
     #[cfg(not(windows))]
     view::output_lines(app.settings.outputs(), app.listing.as_ref())
+}
+
+/// La sezione "Calibrazione": le righe e il riepilogo.
+fn refresh_eq(ui: &AppWindow, app: &App, rebuild: bool) {
+    #[cfg(windows)]
+    {
+        let _ = (ui, app, rebuild);
+    }
+    #[cfg(not(windows))]
+    {
+        let present = app
+            .listing
+            .as_ref()
+            .map(|l| l.devices.iter().filter(|e| e.present).map(|e| os_profiles::Output::new(e.name.as_str(), e.description.as_str())).collect::<Vec<_>>())
+            .unwrap_or_default();
+        let active = app.active_device.as_deref();
+        let rows: Vec<EqRow> = view::eq_lines(&app.settings, &present, active)
+            .into_iter()
+            .map(|l| EqRow { name: l.name.into(), description: l.description.into(), active: l.active, enabled: l.enabled, file: l.file.into(), note: l.note.into() })
+            .collect();
+        let current = ui.get_eqs();
+        let model = current.as_any().downcast_ref::<VecModel<EqRow>>().filter(|m| m.row_count() == rows.len());
+        match model {
+            Some(m) if !rebuild => {
+                for (i, r) in rows.into_iter().enumerate() {
+                    if m.row_data(i).as_ref() != Some(&r) {
+                        m.set_row_data(i, r);
+                    }
+                }
+            }
+            _ => ui.set_eqs(ModelRc::new(VecModel::from(rows))),
+        }
+        ui.set_eq_here(true);
+        ui.set_eq_summary(view::eq_summary(&app.settings, active).into());
+        ui.set_eq_note(eq_note(app).into());
+    }
+}
+
+/// La nota della sezione "Calibrazione": senza nodo non si sa quale dispositivo sta suonando.
+#[cfg(not(windows))]
+fn eq_note(app: &App) -> &'static str {
+    if !app.connected {
+        "Nodo non in esecuzione: non si sa quale dispositivo sta suonando. L'EQ vale per dispositivo dal primo avvio del nodo."
+    } else if app.active_device.is_none() {
+        "L'uscita non è ancora collegata a un dispositivo."
+    } else {
+        ""
+    }
 }
 
 fn refresh_outputs(ui: &AppWindow, app: &App, rebuild: bool) {
@@ -189,12 +239,83 @@ fn linux_outputs_note(app: &App) -> &'static str {
     }
 }
 
+/// Collega la sezione "Calibrazione": casella, scelta del file, rimozione. Ogni azione scrive il
+/// file delle impostazioni e chiede al nodo di ricaricare la curva (`eq`).
+#[cfg(not(windows))]
+fn wire_eq(ui: &AppWindow, app: &Rc<RefCell<App>>) {
+    // Come `act` in `build`, ma senza il parametro `slider`: qui non ce ne sono.
+    let act = {
+        let (app, weak) = (app.clone(), ui.as_weak());
+        Rc::new(move |f: &dyn Fn(&mut Settings) -> Result<()>| {
+            let Some(ui) = weak.upgrade() else { return };
+            let mut a = app.borrow_mut();
+            if let Err(e) = f(&mut a.settings) {
+                a.error = format!("{e:#}");
+            }
+            a.flush();
+            refresh(&ui, &a, true);
+        })
+    };
+
+    let f = act.clone();
+    let a = app.clone();
+    ui.on_set_eq_enabled(move |i, on| {
+        let Some(line) = usize::try_from(i).ok().and_then(|i| eq_rows(&a.borrow()).into_iter().nth(i)) else { return };
+        f(&|s| {
+            let path = s.eq_for(&line.name).path;
+            s.set_eq(&line.name, on, &path);
+            Ok(())
+        });
+        a.borrow_mut().send_eq();
+    });
+
+    let a = app.clone();
+    ui.on_pick_eq_file(move |i| {
+        let Some(line) = usize::try_from(i).ok().and_then(|i| eq_rows(&a.borrow()).into_iter().nth(i)) else { return };
+        let start = {
+            let s = a.borrow();
+            let p = s.settings.eq_for(&line.name).path;
+            std::path::Path::new(&p).parent().filter(|d| !d.as_os_str().is_empty()).map(|d| d.to_path_buf())
+        };
+        let mut dialog = rfd::FileDialog::new().set_title("Scegli una curva Equalizer APO").add_filter("Parametric EQ", &["txt", "TXT"]);
+        if let Some(dir) = start {
+            dialog = dialog.set_directory(dir);
+        }
+        let Some(path) = dialog.pick_file() else { return };
+        // La curva si controlla prima di salvarla: un file sbagliato non deve arrivare al nodo e
+        // restare lì.
+        match os_profiles::OutputEqCurve::load(&path) {
+            Ok(c) => {
+                let mut s = a.borrow_mut();
+                s.settings.set_eq(&line.name, true, &path.display().to_string());
+                s.error = format!("Curva caricata: {} filtri, guadagno {:+.2} dB", c.filters.len(), c.gain_db);
+                s.flush();
+                drop(s);
+                a.borrow_mut().send_eq();
+            }
+            Err(e) => a.borrow_mut().error = format!("Curva non utilizzabile: {e:#}"),
+        }
+    });
+
+    let f = act.clone();
+    let a = app.clone();
+    ui.on_clear_eq_file(move |i| {
+        let Some(line) = usize::try_from(i).ok().and_then(|i| eq_rows(&a.borrow()).into_iter().nth(i)) else { return };
+        f(&|s| {
+            s.set_eq(&line.name, false, "");
+            Ok(())
+        });
+        a.borrow_mut().send_eq();
+    });
+}
+
 /// La finestra con i callback collegati a `app`: la usano `main` e il test dei clic.
 fn build(app: &Rc<RefCell<App>>) -> Result<AppWindow> {
     let ui = AppWindow::new()?;
     let names: Vec<SharedString> = view::PROFILE_NAMES.iter().map(|&n| n.into()).collect();
     ui.set_profiles(ModelRc::new(VecModel::from(names)));
     refresh(&ui, &app.borrow(), true);
+    wire_eq(&ui, app);
 
     // Un'azione dell'utente: cambia Settings, aggiorna la finestra, salva e manda al nodo.
     // `slider`: viene da uno slider del GEQ, quindi invio limitato (al più uno ogni
@@ -298,6 +419,17 @@ fn build(app: &Rc<RefCell<App>>) -> Result<AppWindow> {
         )
     });
     Ok(ui)
+}
+
+/// Le righe della sezione "Calibrazione" come le mostra la finestra (per i clic per indice).
+#[cfg(not(windows))]
+fn eq_rows(app: &App) -> Vec<view::EqLine> {
+    let present = app
+        .listing
+        .as_ref()
+        .map(|l| l.devices.iter().filter(|e| e.present).map(|e| os_profiles::Output::new(e.name.as_str(), e.description.as_str())).collect::<Vec<_>>())
+        .unwrap_or_default();
+    view::eq_lines(&app.settings, &present, app.active_device.as_deref())
 }
 
 fn main() -> Result<()> {

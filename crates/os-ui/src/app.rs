@@ -29,6 +29,8 @@ pub struct App {
     /// l'ultima scelta accettata dal nodo.
     pub listing: Option<Listing>,
     pub sent_outputs: Option<Choice>,
+    /// Il dispositivo su cui suona l'uscita adesso, secondo il nodo (`dispositivo=` di `stato`).
+    pub active_device: Option<String>,
     /// Il nodo conosce i comandi delle uscite (None: non ancora chiesto; un nodo della 0.3.0
     /// risponde `errore`).
     pub outputs_known: Option<bool>,
@@ -55,6 +57,7 @@ impl App {
             error,
             listing: None,
             sent_outputs: None,
+            active_device: None,
             outputs_known: None,
             outputs_mismatch: false,
             #[cfg(windows)]
@@ -136,6 +139,7 @@ impl App {
         self.outputs_known = None;
         self.listing = None;
         self.outputs_mismatch = false;
+        self.active_device = None;
     }
 
     /// Chiede al nodo le uscite. Al primo contatto vale la scelta salvata; dopo, un cambio fatto
@@ -172,6 +176,19 @@ impl App {
                 self.outputs_known = Some(false);
                 self.listing = None;
             }
+            Err(_) => self.lost(),
+        }
+    }
+
+    /// Chiede al nodo di ricaricare la calibrazione del dispositivo su cui suona l'uscita. La
+    /// finestra ha già scritto il file delle impostazioni: il nodo lo rilegge.
+    pub fn send_eq(&mut self) {
+        if !self.connected {
+            return;
+        }
+        match control::send(&self.socket, control::EQ_COMMAND) {
+            Ok(Reply::Ok(_)) => {}
+            Ok(Reply::Error(e)) => self.error = format!("Il nodo ha rifiutato il ricaricamento dell'EQ: {e}"),
             Err(_) => self.lost(),
         }
     }
@@ -233,6 +250,11 @@ impl App {
                 if self.connected {
                     self.poll_outputs(first);
                 }
+                // Il dispositivo su cui suona l'uscita adesso: lo dice il nodo. `-` è "nessuno".
+                self.active_device = match control::field(&text, "dispositivo") {
+                    Some(d) if d != "-" => Some(d.to_string()),
+                    _ => None,
+                };
                 if !self.connected {
                     return format!("Nodo non in esecuzione ({})", self.socket.display());
                 }
