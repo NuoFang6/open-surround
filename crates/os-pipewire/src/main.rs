@@ -65,9 +65,9 @@
 //!     --no-fallback      uscita con node.dont-fallback: se la sua destinazione manca, il session
 //!                        manager non la manda su un altro dispositivo (la toglie). Per le
 //!                        verifiche: l'uscita non finisce mai su un dispositivo vero
-//!     --no-route         niente instradamento automatico. Di default, quando il sink di default
-//!                        è uno dei due del nodo, un flusso che non ha scelto il sink va in quello
-//!                        dei giochi se ha più di 2 canali, in quello delle applicazioni se no
+//!     --no-route         niente instradamento automatico. Di default un flusso che non ha scelto
+//!                        il sink va in quello dei giochi se ha più di 2 canali, in quello delle
+//!                        applicazioni se no, qualunque sia il sink predefinito
 
 #[cfg_attr(not(all(target_os = "linux", target_arch = "x86_64")), allow(dead_code))]
 mod combine;

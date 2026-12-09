@@ -662,6 +662,12 @@ pub fn run(args: Args) -> Result<()> {
         props.insert("node.link-group", group.as_str());
         if let Some(c) = class {
             props.insert(*pw::keys::MEDIA_CLASS, c);
+            if c == "Audio/Sink" {
+                // I sink del nodo non devono mai essere scelti da soli come predefiniti:
+                // l'instradamento (`route.rs`) porta i flussi qui e lascia il dispositivo fisico
+                // come predefinito. Zero è sotto ogni dispositivo vero.
+                props.insert("priority.session", "0");
+            }
         }
         if let Some(l) = &latency {
             props.insert(*pw::keys::NODE_LATENCY, l.as_str());
